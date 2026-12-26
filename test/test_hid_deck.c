@@ -20,7 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 #include "bindings.h"
 #include "device.h"
@@ -113,26 +113,26 @@ static void report(uint8_t r[64], const in *v)
 static void test_parse(void)
 {
     static const struct { uint32_t l, h; int button; const char *what; } map[] = {
-        {L_A, 0, SDL_CONTROLLER_BUTTON_A, "A"},
-        {L_B, 0, SDL_CONTROLLER_BUTTON_B, "B"},
-        {L_X, 0, SDL_CONTROLLER_BUTTON_X, "X"},
-        {L_Y, 0, SDL_CONTROLLER_BUTTON_Y, "Y"},
-        {L_L, 0, SDL_CONTROLLER_BUTTON_LEFTSHOULDER, "L1"},
-        {L_R, 0, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, "R1"},
-        {L_VIEW, 0, SDL_CONTROLLER_BUTTON_BACK, "View"},
-        {L_MENU, 0, SDL_CONTROLLER_BUTTON_START, "Menu"},
-        {L_STEAM, 0, SDL_CONTROLLER_BUTTON_GUIDE, "Steam"},
-        {0, H_QAM, SDL_CONTROLLER_BUTTON_MISC1, "QAM"},
-        {L_L3, 0, SDL_CONTROLLER_BUTTON_LEFTSTICK, "L3"},
-        {L_R3, 0, SDL_CONTROLLER_BUTTON_RIGHTSTICK, "R3"},
-        {0, H_R4, SDL_CONTROLLER_BUTTON_PADDLE1, "R4"},
-        {0, H_L4, SDL_CONTROLLER_BUTTON_PADDLE2, "L4"},
-        {L_R5, 0, SDL_CONTROLLER_BUTTON_PADDLE3, "R5"},
-        {L_L5, 0, SDL_CONTROLLER_BUTTON_PADDLE4, "L5"},
-        {L_UP, 0, SDL_CONTROLLER_BUTTON_DPAD_UP, "up"},
-        {L_DOWN, 0, SDL_CONTROLLER_BUTTON_DPAD_DOWN, "down"},
-        {L_LEFT, 0, SDL_CONTROLLER_BUTTON_DPAD_LEFT, "left"},
-        {L_RIGHT, 0, SDL_CONTROLLER_BUTTON_DPAD_RIGHT, "right"},
+        {L_A, 0, SDL_GAMEPAD_BUTTON_SOUTH, "A"},
+        {L_B, 0, SDL_GAMEPAD_BUTTON_EAST, "B"},
+        {L_X, 0, SDL_GAMEPAD_BUTTON_WEST, "X"},
+        {L_Y, 0, SDL_GAMEPAD_BUTTON_NORTH, "Y"},
+        {L_L, 0, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, "L1"},
+        {L_R, 0, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, "R1"},
+        {L_VIEW, 0, SDL_GAMEPAD_BUTTON_BACK, "View"},
+        {L_MENU, 0, SDL_GAMEPAD_BUTTON_START, "Menu"},
+        {L_STEAM, 0, SDL_GAMEPAD_BUTTON_GUIDE, "Steam"},
+        {0, H_QAM, SDL_GAMEPAD_BUTTON_MISC1, "QAM"},
+        {L_L3, 0, SDL_GAMEPAD_BUTTON_LEFT_STICK, "L3"},
+        {L_R3, 0, SDL_GAMEPAD_BUTTON_RIGHT_STICK, "R3"},
+        {0, H_R4, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, "R4"},
+        {0, H_L4, SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, "L4"},
+        {L_R5, 0, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2, "R5"},
+        {L_L5, 0, SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, "L5"},
+        {L_UP, 0, SDL_GAMEPAD_BUTTON_DPAD_UP, "up"},
+        {L_DOWN, 0, SDL_GAMEPAD_BUTTON_DPAD_DOWN, "down"},
+        {L_LEFT, 0, SDL_GAMEPAD_BUTTON_DPAD_LEFT, "left"},
+        {L_RIGHT, 0, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, "right"},
     };
     uint8_t r[64];
     hid_deck_state s;
@@ -146,18 +146,18 @@ static void test_parse(void)
     report(r, &(in){.l = L_L2 | L_R2 | 0x00060000u});
     CHECK(hid_deck_parse(r, 64, &s) && s.buttons == 0, "L2/R2/pad bits: no buttons (%08x)",
           s.buttons);
-    CHECK(s.axis[SDL_CONTROLLER_AXIS_TRIGGERLEFT] == -32768 &&
-              s.axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT] == -32768,
+    CHECK(s.axis[SDL_GAMEPAD_AXIS_LEFT_TRIGGER] == -32768 &&
+              s.axis[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER] == -32768,
           "triggers released: -32768");
     report(r, &(in){.lx = 1000, .ly = 2000, .rx = -3000, .ry = -32768, .tl = 32767, .tr = 16384});
     CHECK(hid_deck_parse(r, 64, &s), "axes report");
-    CHECK(s.axis[SDL_CONTROLLER_AXIS_LEFTX] == 1000 && s.axis[SDL_CONTROLLER_AXIS_LEFTY] == -2000,
+    CHECK(s.axis[SDL_GAMEPAD_AXIS_LEFTX] == 1000 && s.axis[SDL_GAMEPAD_AXIS_LEFTY] == -2000,
           "left stick: x as is, y flipped (%d, %d)", s.axis[0], s.axis[1]);
-    CHECK(s.axis[SDL_CONTROLLER_AXIS_RIGHTX] == -3000 &&
-              s.axis[SDL_CONTROLLER_AXIS_RIGHTY] == 32767,
+    CHECK(s.axis[SDL_GAMEPAD_AXIS_RIGHTX] == -3000 &&
+              s.axis[SDL_GAMEPAD_AXIS_RIGHTY] == 32767,
           "right stick: y -32768 flips to 32767 (%d, %d)", s.axis[2], s.axis[3]);
-    CHECK(s.axis[SDL_CONTROLLER_AXIS_TRIGGERLEFT] == 32766 &&
-              s.axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT] == 0,
+    CHECK(s.axis[SDL_GAMEPAD_AXIS_LEFT_TRIGGER] == 32766 &&
+              s.axis[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER] == 0,
           "triggers: raw * 2 - 32768 (%d, %d)", s.axis[4], s.axis[5]);
 
     hid_deck_state keep = s;
@@ -203,7 +203,7 @@ static void test_matching(void)
               !strcmp(hid_deck_mode_value(HID_DECK_OFF), "off"),
           "settings.ini values");
 
-    CHECK(glyphs_family(SDL_CONTROLLER_TYPE_UNKNOWN, 0x28de, 0x12fd, "ROG Ally Controller", 0) ==
+    CHECK(glyphs_family(SDL_GAMEPAD_TYPE_STANDARD, 0x28de, 0x12fd, "ROG Ally Controller", 0) ==
               GLYPHS_STEAM_DECK,
           "28de:12fd: the Deck's glyphs");
 
@@ -273,29 +273,27 @@ static void send(int fd, const in *v)
     CHECK(write(fd, r, 64) == 64, "write a report: %s", strerror(errno));
 }
 
-static int pad_button(void *ctx, SDL_GameControllerButton b)
+static int pad_button(void *ctx, SDL_GamepadButton b)
 {
-    return SDL_GameControllerGetButton(ctx, b);
+    return SDL_GetGamepadButton(ctx, b);
 }
 
-static int pad_axis(void *ctx, SDL_GameControllerAxis a)
+static int pad_axis(void *ctx, SDL_GamepadAxis a)
 {
-    return SDL_GameControllerGetAxis(ctx, a);
+    return SDL_GetGamepadAxis(ctx, a);
 }
 
-static SDL_GameController *ours(void)
+static SDL_Gamepad *ours(void)
 {
-    for (int k = 0; k < SDL_NumJoysticks(); k++)
-        if (SDL_JoystickGetDeviceInstanceID(k) == hid_deck_instance())
-            return SDL_IsGameController(k) ? SDL_GameControllerOpen(k) : NULL;
-    return NULL;
+    SDL_JoystickID id = hid_deck_instance();
+    return id && SDL_IsGamepad(id) ? SDL_OpenGamepad(id) : NULL;
 }
 
 /* One frontend frame: the reader, SDL's state, the SNES bits. */
-static uint16_t frame(SDL_GameController *c)
+static uint16_t frame(SDL_Gamepad *c)
 {
     hid_deck_update();
-    SDL_GameControllerUpdate();
+    SDL_UpdateGamepads();
     return c ? input_controller(pad_button, pad_axis, c) : 0;
 }
 
@@ -322,45 +320,46 @@ static void test_device(const char *dir)
     hid_deck_set_mode(HID_DECK_ON);   /* on: whatever pads this machine has */
     send(w, &(in){.l = L_A});
     hid_deck_update();
-    CHECK(hid_deck_instance() >= 0, "the device was found and attached");
+    CHECK(hid_deck_instance() != 0, "the device was found and attached");
     CHECK(strstr(hid_deck_describe(), "hidraw7") && strstr(hid_deck_describe(), "28de:12fd"),
           "described: %s", hid_deck_describe());
-    SDL_GameController *c = ours();
+    SDL_Gamepad *c = ours();
     CHECK(c != NULL, "a game controller");
     if (!c)
         return;
-    CHECK(!strcmp(SDL_GameControllerName(c), "ROG Ally Controller"), "name: %s",
-          SDL_GameControllerName(c));
+    CHECK(!strcmp(SDL_GetGamepadName(c), "ROG Ally Controller"), "name: %s",
+          SDL_GetGamepadName(c));
     /* port: rumble: off, nothing is sent to the device; on, the
        virtual pad's rumble becomes the Deck's rumble command, sent by a
        thread (the FIFO refuses the feature report itself, which the
        thread reports), the last setting followed by a stop. */
-    CHECK(SDL_GameControllerHasRumble(c), "the virtual pad offers rumble");
-    SDL_GameControllerRumble(c, 1000, 1000, 50);
+    CHECK(SDL_GetBooleanProperty(SDL_GetGamepadProperties(c), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN,
+                                 false), "the virtual pad offers rumble");
+    CHECK(!SDL_RumbleGamepad(c, 1000, 1000, 50), "rumble off: refused");
     SDL_Delay(30);
     CHECK(hid_deck_rumble_writes() == 0, "rumble off: nothing sent");
     hid_deck_set_rumble(1);
-    CHECK(SDL_GameControllerRumble(c, 2000, 3000, 40) == 0, "rumble on: taken");
+    CHECK(SDL_RumbleGamepad(c, 2000, 3000, 40), "rumble on: taken");
     for (int k = 0; k < 50 && hid_deck_rumble_writes() < 1; k++)
         SDL_Delay(5);
     CHECK(hid_deck_rumble_writes() >= 1, "rumble on: sent");
     SDL_Delay(60);
-    SDL_GameControllerUpdate();   /* SDL's own stop when the 40 ms are up */
+    SDL_UpdateGamepads();   /* SDL's own stop when the 40 ms are up */
     for (int k = 0; k < 50 && hid_deck_rumble_writes() < 2; k++)
         SDL_Delay(5);
     CHECK(hid_deck_rumble_writes() >= 2, "and stopped: %ld sent", hid_deck_rumble_writes());
     hid_deck_set_rumble(0);
     long sent = hid_deck_rumble_writes();
-    SDL_GameControllerRumble(c, 4000, 4000, 50);
+    SDL_RumbleGamepad(c, 4000, 4000, 50);
     SDL_Delay(30);
     CHECK(hid_deck_rumble_writes() == sent, "rumble off again: nothing sent");
-    CHECK(SDL_GameControllerGetVendor(c) == 0x28de && SDL_GameControllerGetProduct(c) == 0x12fd,
-          "vendor:product %04x:%04x", SDL_GameControllerGetVendor(c),
-          SDL_GameControllerGetProduct(c));
+    CHECK(SDL_GetGamepadVendor(c) == 0x28de && SDL_GetGamepadProduct(c) == 0x12fd,
+          "vendor:product %04x:%04x", SDL_GetGamepadVendor(c),
+          SDL_GetGamepadProduct(c));
     CHECK(glyphs_family_of(c) == GLYPHS_STEAM_DECK, "glyphs: %s",
           glyphs_family_name(glyphs_family_of(c)));
-    CHECK(SDL_GameControllerHasButton(c, SDL_CONTROLLER_BUTTON_PADDLE1) &&
-              SDL_GameControllerHasButton(c, SDL_CONTROLLER_BUTTON_PADDLE4),
+    CHECK(SDL_GamepadHasButton(c, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1) &&
+              SDL_GamepadHasButton(c, SDL_GAMEPAD_BUTTON_LEFT_PADDLE2),
           "paddles 1-4");
     uint16_t got = frame(c);
     CHECK(got == PAD_B, "the first report (A): SNES B, $%04X", got);
@@ -386,12 +385,12 @@ static void test_device(const char *dir)
     CHECK(frame(c) == PAD_UP, "left stick up (device y up): SNES up");
     send(w, &(in){.tl = 32767});
     frame(c);
-    CHECK(SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 30000, "L2 fully: %d",
-          SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERLEFT));
+    CHECK(SDL_GetGamepadAxis(c, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 30000, "L2 fully: %d",
+          SDL_GetGamepadAxis(c, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
     send(w, &(in){0});
     frame(c);
-    CHECK(SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERLEFT) == 0, "L2 released: %d",
-          SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERLEFT));
+    CHECK(SDL_GetGamepadAxis(c, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) == 0, "L2 released: %d",
+          SDL_GetGamepadAxis(c, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
 
     /* Several reports in one frame: the last one counts. */
     send(w, &(in){.l = L_A});
@@ -415,64 +414,60 @@ static void test_device(const char *dir)
     for (size_t k = 0; k < sizeof back / sizeof *back; k++) {
         send(w, &(in){.l = back[k].l, .h = back[k].h});
         frame(c);
-        SDL_GameControllerButton btn = bindings_button_of(&b, back[k].a);
-        CHECK(btn != SDL_CONTROLLER_BUTTON_INVALID && SDL_GameControllerGetButton(c, btn),
+        SDL_GamepadButton btn = bindings_button_of(&b, back[k].a);
+        CHECK(btn != SDL_GAMEPAD_BUTTON_INVALID && SDL_GetGamepadButton(c, btn),
               "%s: its bound button is down", back[k].what);
         CHECK(binder_update(&s, &b, pad_button, c) == 1, "%s: one action", back[k].what);
         send(w, &(in){0});
         frame(c);
         binder_update(&s, &b, pad_button, c);
     }
-    SDL_GameControllerClose(c);
+    SDL_CloseGamepad(c);
 
     /* The device goes (InputPlumber recreates it): dropped, then found
        again under a new node. */
     close(w);
     remove_device("hidraw7");
     hid_deck_update();
-    CHECK(hid_deck_instance() < 0, "the device went: dropped");
+    CHECK(hid_deck_instance() == 0, "the device went: dropped");
     w = make_device("hidraw8", "0003:000028DE:000012FD", "ROG Ally Controller");
     send(w, &(in){.l = L_Y});
     SDL_Delay(300);   /* the rescan after a drop: 250 ms */
     hid_deck_update();
-    CHECK(hid_deck_instance() >= 0 && strstr(hid_deck_describe(), "hidraw8"),
+    CHECK(hid_deck_instance() != 0 && strstr(hid_deck_describe(), "hidraw8"),
           "found again: %s", hid_deck_describe());
     c = ours();
     CHECK(c && frame(c) == PAD_X, "the new one's report: Y = SNES X");
     if (c)
-        SDL_GameControllerClose(c);
+        SDL_CloseGamepad(c);
 
     /* Auto mode: another game controller appears (Steam's virtual pad):
        the reader gives way within a second, and stays away. */
     hid_deck_set_mode(HID_DECK_AUTO);
     SDL_VirtualJoystickDesc d;
-    memset(&d, 0, sizeof d);
-    d.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
-    d.type = SDL_JOYSTICK_TYPE_GAMECONTROLLER;
-    d.naxes = SDL_CONTROLLER_AXIS_MAX;
-    d.nbuttons = SDL_CONTROLLER_BUTTON_MAX;
+    SDL_INIT_INTERFACE(&d);
+    d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    d.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
     d.vendor_id = 0x28de;
     d.product_id = 0x11ff;
     d.name = "Steam Virtual Gamepad (test)";
-    int vidx = SDL_JoystickAttachVirtualEx(&d);
-    CHECK(vidx >= 0, "attach the other pad: %s", SDL_GetError());
-    SDL_JoystickID vid = SDL_JoystickGetDeviceInstanceID(vidx);
+    SDL_JoystickID vid = SDL_AttachVirtualJoystick(&d);
+    CHECK(vid != 0, "attach the other pad: %s", SDL_GetError());
     SDL_Delay(1100);
     send(w, &(in){0});
     hid_deck_update();
-    CHECK(hid_deck_instance() < 0, "auto: dropped for the other pad");
+    CHECK(hid_deck_instance() == 0, "auto: dropped for the other pad");
     SDL_Delay(2100);
     hid_deck_update();
-    CHECK(hid_deck_instance() < 0, "auto: not found again while the other pad is there");
-    for (int k = 0; k < SDL_NumJoysticks(); k++)
-        if (SDL_JoystickGetDeviceInstanceID(k) == vid)
-            SDL_JoystickDetachVirtual(k);
+    CHECK(hid_deck_instance() == 0, "auto: not found again while the other pad is there");
+    SDL_DetachVirtualJoystick(vid);
 
     /* Off: never. */
     hid_deck_set_mode(HID_DECK_OFF);
     SDL_Delay(2100);
     hid_deck_update();
-    CHECK(hid_deck_instance() < 0, "off: not used");
+    CHECK(hid_deck_instance() == 0, "off: not used");
     hid_deck_close();
 
     close(w);
@@ -535,7 +530,7 @@ int main(int argc, char **argv)
     test_matching();
     test_rumble();
 #ifdef HAVE_FIFO
-    if (SDL_Init(SDL_INIT_GAMECONTROLLER)) {
+    if (!SDL_Init(SDL_INIT_GAMEPAD)) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
     }

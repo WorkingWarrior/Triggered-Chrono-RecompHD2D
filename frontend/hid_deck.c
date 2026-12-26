@@ -44,8 +44,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <SDL.h>
-
 /* ---- the report (from SDL's driver and controller_structs.h) ---- */
 
 /* SteamDeckButtons, SDL_hidapi_steamdeck.c: ulButtonsL (bytes 8-11) and
@@ -93,26 +91,26 @@ int hid_deck_parse(const uint8_t *r, int len, hid_deck_state *s)
         return 0;
     uint32_t l = le32(r + 8), h = le32(r + 12);
     static const struct { uint8_t high; uint32_t bit; uint8_t button; } map[] = {
-        {0, L_A, SDL_CONTROLLER_BUTTON_A},
-        {0, L_B, SDL_CONTROLLER_BUTTON_B},
-        {0, L_X, SDL_CONTROLLER_BUTTON_X},
-        {0, L_Y, SDL_CONTROLLER_BUTTON_Y},
-        {0, L_L, SDL_CONTROLLER_BUTTON_LEFTSHOULDER},
-        {0, L_R, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER},
-        {0, L_VIEW, SDL_CONTROLLER_BUTTON_BACK},
-        {0, L_MENU, SDL_CONTROLLER_BUTTON_START},
-        {0, L_STEAM, SDL_CONTROLLER_BUTTON_GUIDE},
-        {1, H_QAM, SDL_CONTROLLER_BUTTON_MISC1},
-        {0, L_L3, SDL_CONTROLLER_BUTTON_LEFTSTICK},
-        {0, L_R3, SDL_CONTROLLER_BUTTON_RIGHTSTICK},
-        {1, H_R4, SDL_CONTROLLER_BUTTON_PADDLE1},
-        {1, H_L4, SDL_CONTROLLER_BUTTON_PADDLE2},
-        {0, L_R5, SDL_CONTROLLER_BUTTON_PADDLE3},
-        {0, L_L5, SDL_CONTROLLER_BUTTON_PADDLE4},
-        {0, L_DPAD_UP, SDL_CONTROLLER_BUTTON_DPAD_UP},
-        {0, L_DPAD_DOWN, SDL_CONTROLLER_BUTTON_DPAD_DOWN},
-        {0, L_DPAD_LEFT, SDL_CONTROLLER_BUTTON_DPAD_LEFT},
-        {0, L_DPAD_RIGHT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT},
+        {0, L_A, SDL_GAMEPAD_BUTTON_SOUTH},
+        {0, L_B, SDL_GAMEPAD_BUTTON_EAST},
+        {0, L_X, SDL_GAMEPAD_BUTTON_WEST},
+        {0, L_Y, SDL_GAMEPAD_BUTTON_NORTH},
+        {0, L_L, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER},
+        {0, L_R, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER},
+        {0, L_VIEW, SDL_GAMEPAD_BUTTON_BACK},
+        {0, L_MENU, SDL_GAMEPAD_BUTTON_START},
+        {0, L_STEAM, SDL_GAMEPAD_BUTTON_GUIDE},
+        {1, H_QAM, SDL_GAMEPAD_BUTTON_MISC1},
+        {0, L_L3, SDL_GAMEPAD_BUTTON_LEFT_STICK},
+        {0, L_R3, SDL_GAMEPAD_BUTTON_RIGHT_STICK},
+        {1, H_R4, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1},
+        {1, H_L4, SDL_GAMEPAD_BUTTON_LEFT_PADDLE1},
+        {0, L_R5, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2},
+        {0, L_L5, SDL_GAMEPAD_BUTTON_LEFT_PADDLE2},
+        {0, L_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_UP},
+        {0, L_DPAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_DOWN},
+        {0, L_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_LEFT},
+        {0, L_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT},
     };
     uint32_t b = 0;
     for (size_t k = 0; k < sizeof map / sizeof *map; k++)
@@ -120,12 +118,12 @@ int hid_deck_parse(const uint8_t *r, int len, hid_deck_state *s)
             b |= 1u << map[k].button;
     s->buttons = b;
     /* As SDL's driver sends them: triggers raw * 2 - 32768, y up -> down. */
-    s->axis[SDL_CONTROLLER_AXIS_TRIGGERLEFT] = clamp16((r[44] | r[45] << 8) * 2 - 32768);
-    s->axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT] = clamp16((r[46] | r[47] << 8) * 2 - 32768);
-    s->axis[SDL_CONTROLLER_AXIS_LEFTX] = clamp16(le16s(r + 48));
-    s->axis[SDL_CONTROLLER_AXIS_LEFTY] = clamp16(-le16s(r + 50));
-    s->axis[SDL_CONTROLLER_AXIS_RIGHTX] = clamp16(le16s(r + 52));
-    s->axis[SDL_CONTROLLER_AXIS_RIGHTY] = clamp16(-le16s(r + 54));
+    s->axis[SDL_GAMEPAD_AXIS_LEFT_TRIGGER] = clamp16((r[44] | r[45] << 8) * 2 - 32768);
+    s->axis[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER] = clamp16((r[46] | r[47] << 8) * 2 - 32768);
+    s->axis[SDL_GAMEPAD_AXIS_LEFTX] = clamp16(le16s(r + 48));
+    s->axis[SDL_GAMEPAD_AXIS_LEFTY] = clamp16(-le16s(r + 50));
+    s->axis[SDL_GAMEPAD_AXIS_RIGHTX] = clamp16(le16s(r + 52));
+    s->axis[SDL_GAMEPAD_AXIS_RIGHTY] = clamp16(-le16s(r + 54));
     return 1;
 }
 
@@ -245,12 +243,12 @@ static struct {
     uint16_t vid, pid;
     hid_deck_state last;
     int have_last;
-    uint32_t last_report, last_check;
-} dev = {.fd = -1, .id = -1};
+    Uint64 last_report, last_check;
+} dev = {.fd = -1};   /* id 0: none */
 
-static uint32_t next_scan;
+static Uint64 next_scan;
 static int rumble_on;   /* hid_deck_set_rumble */
-static struct { char node[32]; uint32_t until; } rejected[8];
+static struct { char node[32]; Uint64 until; } rejected[8];
 static char warned[8][32];
 
 static void say(const char *fmt, ...) SDL_PRINTF_VARARG_FUNC(1);
@@ -271,8 +269,8 @@ static void say(const char *fmt, ...)
    waiting. */
 static struct {
     SDL_Thread *thread;
-    SDL_mutex *lock;
-    SDL_cond *cond;
+    SDL_Mutex *lock;
+    SDL_Condition *cond;
     int fd;                 /* its own descriptor, open for writing */
     int quit, pending, sent, failed;
     uint16_t low, high;
@@ -285,7 +283,7 @@ static int SDLCALL writer(void *unused)
     SDL_LockMutex(wr.lock);
     for (;;) {
         while (!wr.pending && !wr.quit)
-            SDL_CondWait(wr.cond, wr.lock);
+            SDL_WaitCondition(wr.cond, wr.lock);
         if (!wr.pending)
             break;
         uint16_t lo = wr.low, hi = wr.high;
@@ -294,7 +292,7 @@ static int SDLCALL writer(void *unused)
         SDL_UnlockMutex(wr.lock);
         uint8_t b[HID_DECK_RUMBLE_LEN];
         hid_deck_rumble_report(b, lo, hi);
-        uint32_t t0 = SDL_GetTicks();
+        Uint64 t0 = SDL_GetTicks();
         int r = ioctl(fd, HIDIOCSFEATURE(sizeof b), b);
         int err = errno;
         SDL_LockMutex(wr.lock);
@@ -304,7 +302,8 @@ static int SDLCALL writer(void *unused)
             say("rumble: the device refused the rumble command (%s); no rumble from it",
                 strerror(err));
         } else if (r >= 0 && !wr.sent++) {
-            say("rumble: the device took the rumble command (%u ms)", SDL_GetTicks() - t0);
+            say("rumble: the device took the rumble command (%u ms)",
+                (unsigned)(SDL_GetTicks() - t0));
         }
     }
     SDL_UnlockMutex(wr.lock);
@@ -317,7 +316,7 @@ static void writer_post(uint16_t lo, uint16_t hi)
     wr.low = lo;
     wr.high = hi;
     wr.pending = 1;
-    SDL_CondSignal(wr.cond);
+    SDL_SignalCondition(wr.cond);
     SDL_UnlockMutex(wr.lock);
 }
 
@@ -335,7 +334,7 @@ static void writer_start(int fd)
     }
     if (!wr.lock) {
         wr.lock = SDL_CreateMutex();
-        wr.cond = SDL_CreateCond();
+        wr.cond = SDL_CreateCondition();
     }
     wr.fd = w;
     wr.quit = wr.pending = wr.sent = wr.failed = 0;
@@ -358,7 +357,7 @@ static void writer_stop(void)
         wr.pending = 1;
     }
     wr.quit = 1;
-    SDL_CondSignal(wr.cond);
+    SDL_SignalCondition(wr.cond);
     SDL_UnlockMutex(wr.lock);
     SDL_WaitThread(wr.thread, NULL);
     wr.thread = NULL;
@@ -366,45 +365,21 @@ static void writer_stop(void)
     wr.fd = -1;
 }
 
-/* What the Rumble callback returns for success and failure. SDL 2 wants
-   0 and -1; sdl2-compat (SDL 2 over SDL 3, Fedora's and Bazzite's
-   libSDL2 2.32.5x and up) hands the callback to SDL 3 as is, which takes
-   the int as a bool: there 1 is success, 0 failure. attach() asks. */
-static int cb_ok = 0, cb_fail = -1, cb_probe;
 
-/* SDL_VirtualJoystickDesc.Rumble: SDL_GameControllerRumble on our pad
+/* SDL_VirtualJoystickDesc.Rumble: SDL_RumbleGamepad on our pad
    (and SDL's own zero when its duration ends). */
-static int SDLCALL deck_rumble(void *unused, Uint16 lo, Uint16 hi)
+static bool SDLCALL deck_rumble(void *unused, Uint16 lo, Uint16 hi)
 {
     (void)unused;
-    if (cb_probe)
-        return 0;
-    if (!wr.thread) {
-        SDL_Unsupported();
-        return cb_fail;
-    }
+    if (!wr.thread)
+        return SDL_Unsupported();   /* false */
     writer_post(lo, hi);
-    return cb_ok;
+    return true;
 }
 
-/* Which of the two the SDL we run on means: our callback answers 0. */
-static void probe_callback(SDL_Joystick *j)
+SDL_JoystickID hid_deck_instance(void)
 {
-    cb_probe = 1;
-    if (SDL_JoystickRumble(j, 1, 1, 0) == 0) {
-        cb_ok = 0;   /* SDL 2: 0 is success */
-        cb_fail = -1;
-        SDL_JoystickRumble(j, 0, 0, 0);
-    } else {
-        cb_ok = 1;   /* sdl2-compat: a bool */
-        cb_fail = 0;
-    }
-    cb_probe = 0;
-}
-
-int hid_deck_instance(void)
-{
-    return dev.joy ? (int)dev.id : -1;
+    return dev.joy ? dev.id : 0;
 }
 
 const char *hid_deck_describe(void)
@@ -417,18 +392,14 @@ static void drop(const char *why)
     writer_stop();
     if (dev.joy) {
         say("dropping %s: %s", dev.desc, why);
-        SDL_JoystickClose(dev.joy);
-        for (int k = 0; k < SDL_NumJoysticks(); k++)
-            if (SDL_JoystickGetDeviceInstanceID(k) == dev.id) {
-                SDL_JoystickDetachVirtual(k);
-                break;
-            }
+        SDL_CloseJoystick(dev.joy);
+        SDL_DetachVirtualJoystick(dev.id);
     }
     if (dev.fd >= 0)
         close(dev.fd);
     dev.fd = -1;
     dev.joy = NULL;
-    dev.id = -1;
+    dev.id = 0;
     dev.have_last = 0;
 }
 
@@ -462,12 +433,16 @@ void hid_deck_set_rumble(int on)
    pad): auto mode leaves the built-in controls to it. Its name, or NULL. */
 static const char *other_controller(void)
 {
-    for (int k = 0; k < SDL_NumJoysticks(); k++)
-        if (SDL_IsGameController(k) && SDL_JoystickGetDeviceInstanceID(k) != dev.id) {
-            const char *n = SDL_JoystickNameForIndex(k);
-            return n ? n : "?";
+    const char *name = NULL;
+    SDL_JoystickID *ids = SDL_GetGamepads(NULL);
+    for (int k = 0; ids && ids[k] && !name; k++)
+        if (ids[k] != dev.id) {
+            name = SDL_GetJoystickNameForID(ids[k]);
+            if (!name)
+                name = "?";
         }
-    return NULL;
+    SDL_free(ids);
+    return name;
 }
 
 static int read_file(const char *path, char *buf, int n)
@@ -500,19 +475,19 @@ static int parse_uevent(char *text, uint16_t *vid, uint16_t *pid, char *name, si
     return ok;
 }
 
-static int recently_rejected(const char *node, uint32_t now)
+static int recently_rejected(const char *node, Uint64 now)
 {
     for (size_t k = 0; k < sizeof rejected / sizeof *rejected; k++)
-        if (!strcmp(rejected[k].node, node) && (int32_t)(rejected[k].until - now) > 0)
+        if (!strcmp(rejected[k].node, node) && rejected[k].until > now)
             return 1;
     return 0;
 }
 
-static void reject(const char *node, uint32_t now)
+static void reject(const char *node, Uint64 now)
 {
     size_t slot = 0;
     for (size_t k = 0; k < sizeof rejected / sizeof *rejected; k++)
-        if (!strcmp(rejected[k].node, node) || (int32_t)(rejected[k].until - now) <= 0) {
+        if (!strcmp(rejected[k].node, node) || rejected[k].until <= now) {
             slot = k;
             break;
         }
@@ -538,7 +513,7 @@ static void warn_once(const char *node, const char *fmt, const char *a, const ch
 /* Wait (up to FIRST_REPORT_MS) for a Deck state report on fd. */
 static int first_report(int fd, hid_deck_state *s)
 {
-    uint32_t start = SDL_GetTicks();
+    Uint64 start = SDL_GetTicks();
     for (;;) {
         int left = FIRST_REPORT_MS - (int)(SDL_GetTicks() - start);
         if (left <= 0)
@@ -563,28 +538,26 @@ static int attach(int fd, const char *node, const char *name, uint16_t vid, uint
 {
     snprintf(dev.name, sizeof dev.name, "%s", name[0] ? name : "Steam Deck-format controller");
     SDL_VirtualJoystickDesc d;
-    memset(&d, 0, sizeof d);
-    d.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
-    d.type = SDL_JOYSTICK_TYPE_GAMECONTROLLER;
-    d.naxes = SDL_CONTROLLER_AXIS_MAX;
-    d.nbuttons = SDL_CONTROLLER_BUTTON_MAX;   /* paddle1-4 and misc1 included */
+    SDL_INIT_INTERFACE(&d);
+    d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    d.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    d.nbuttons = SDL_GAMEPAD_BUTTON_TOUCHPAD + 1;   /* paddle1-4 and misc1 included */
     d.vendor_id = vid;
     d.product_id = pid;
     d.name = dev.name;
     d.Rumble = deck_rumble;   /* port: unsupported unless rumble is on */
-    int idx = SDL_JoystickAttachVirtualEx(&d);
-    SDL_Joystick *j = idx >= 0 ? SDL_JoystickOpen(idx) : NULL;
+    SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
+    SDL_Joystick *j = id ? SDL_OpenJoystick(id) : NULL;
     if (!j) {
         say("no virtual controller for %s: %s", node, SDL_GetError());
-        if (idx >= 0)
-            SDL_JoystickDetachVirtual(idx);
+        if (id)
+            SDL_DetachVirtualJoystick(id);
         close(fd);
         return 0;
     }
-    probe_callback(j);
     dev.fd = fd;
     dev.joy = j;
-    dev.id = SDL_JoystickInstanceID(j);
+    dev.id = id;
     dev.vid = vid;
     dev.pid = pid;
     snprintf(dev.node, sizeof dev.node, "%s", node);
@@ -596,13 +569,13 @@ static int attach(int fd, const char *node, const char *name, uint16_t vid, uint
     int rw = (fcntl(fd, F_GETFL) & O_ACCMODE) == O_RDWR;
     say("using %s: Steam Deck reports, %s, as a virtual game controller%s", dev.desc,
         rw ? "read-write for rumble" : "read-only",
-        SDL_IsGameController(idx) ? "" : " (but SDL doesn't take it as a game controller)");
+        SDL_IsGamepad(id) ? "" : " (but SDL doesn't take it as a game controller)");
     if (rumble_on)
         writer_start(rw ? fd : -1);
     return 1;
 }
 
-static int scan(uint32_t now)
+static int scan(Uint64 now)
 {
     DIR *dir = opendir(sysfs_dir);
     if (!dir)
@@ -652,7 +625,7 @@ static int scan(uint32_t now)
     return found;
 }
 
-static const char *const button_names[SDL_CONTROLLER_BUTTON_MAX] = {
+static const char *const button_names[SDL_GAMEPAD_BUTTON_TOUCHPAD + 1] = {
     "A", "B", "X", "Y", "View (back)", "Steam (guide)", "Menu (start)", "L3", "R3", "L1", "R1",
     "d-pad up", "d-pad down", "d-pad left", "d-pad right", "... (misc1)", "R4 (paddle1)",
     "L4 (paddle2)", "R5 (paddle3)", "L5 (paddle4)", "touchpad",
@@ -662,12 +635,12 @@ static const char *const button_names[SDL_CONTROLLER_BUTTON_MAX] = {
 static void log_change(const hid_deck_state *o, const hid_deck_state *s)
 {
     uint32_t diff = o->buttons ^ s->buttons;
-    for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX; b++)
+    for (int b = 0; b <= SDL_GAMEPAD_BUTTON_TOUCHPAD; b++)
         if (diff >> b & 1)
             say("%s %s", button_names[b], s->buttons >> b & 1 ? "down" : "up");
     static const char *const trig[2] = {"L2", "R2"};
     for (int t = 0; t < 2; t++) {
-        int a = SDL_CONTROLLER_AXIS_TRIGGERLEFT + t;
+        int a = SDL_GAMEPAD_AXIS_LEFT_TRIGGER + t;
         if ((o->axis[a] > 0) != (s->axis[a] > 0))
             say("%s %s", trig[t], s->axis[a] > 0 ? "down (past half)" : "up");
     }
@@ -689,10 +662,10 @@ static void apply(const hid_deck_state *s)
     static const hid_deck_state idle = {0, {0, 0, 0, 0, -32768, -32768}};
     if (log_on)
         log_change(dev.have_last ? &dev.last : &idle, s);
-    for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX; b++)
-        SDL_JoystickSetVirtualButton(dev.joy, b, (Uint8)(s->buttons >> b & 1));
-    for (int a = 0; a < SDL_CONTROLLER_AXIS_MAX; a++)
-        SDL_JoystickSetVirtualAxis(dev.joy, a, s->axis[a]);
+    for (int b = 0; b <= SDL_GAMEPAD_BUTTON_TOUCHPAD; b++)
+        SDL_SetJoystickVirtualButton(dev.joy, b, s->buttons >> b & 1);
+    for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; a++)
+        SDL_SetJoystickVirtualAxis(dev.joy, a, s->axis[a]);
     dev.last = *s;
     dev.have_last = 1;
 }
@@ -701,7 +674,7 @@ void hid_deck_update(void)
 {
     if (!SDL_WasInit(SDL_INIT_JOYSTICK))
         return;
-    uint32_t now = SDL_GetTicks();
+    Uint64 now = SDL_GetTicks();
     if (mode == HID_DECK_OFF) {
         if (dev.joy)
             drop("hid_deck=off");
@@ -733,7 +706,7 @@ void hid_deck_update(void)
             apply(&s);
             dev.last_report = now;
         }
-        if ((int32_t)(now - dev.last_check) >= CHECK_MS) {
+        if (now - dev.last_check >= CHECK_MS) {
             dev.last_check = now;
             const char *o;
             char path[512];
@@ -743,14 +716,14 @@ void hid_deck_update(void)
                 snprintf(why, sizeof why, "SDL has \"%s\" (hid_deck=auto)", o);
                 drop(why);
                 next_scan = now + RESCAN_MS;
-            } else if ((int32_t)(now - dev.last_report) > 3000 && access(path, F_OK)) {
+            } else if (now - dev.last_report > 3000 && access(path, F_OK)) {
                 drop("its sysfs node is gone");
                 next_scan = now + 250;
             }
         }
         return;
     }
-    if ((int32_t)(now - next_scan) < 0)
+    if (now < next_scan)
         return;
     next_scan = now + RESCAN_MS;
     if (mode == HID_DECK_AUTO && other_controller())
@@ -770,9 +743,9 @@ void hid_deck_update(void)
 {
 }
 
-int hid_deck_instance(void)
+SDL_JoystickID hid_deck_instance(void)
 {
-    return -1;
+    return 0;
 }
 
 const char *hid_deck_describe(void)

@@ -21,7 +21,7 @@
  * bindings, glyphs, back buttons, co-op, menu) uses it like any other.
  * It writes to the device only with rumble on (hid_deck_set_rumble), and
  * only the Deck's simple rumble command: then the node is opened
- * read-write, and the virtual controller's rumble (SDL_GameControllerRumble)
+ * read-write, and the virtual controller's rumble (SDL_RumbleGamepad)
  * becomes that command, sent as a feature report from a thread of its own
  * (InputPlumber passes it on to the handheld's motors: docs/HANDHELD.md).
  *
@@ -39,11 +39,13 @@
 
 #include <stdint.h>
 
+#include <SDL3/SDL.h>
+
 enum { HID_DECK_AUTO, HID_DECK_ON, HID_DECK_OFF, HID_DECK_MODES };
 
 /* One state report, as SDL game controller values: bit b of buttons is
-   SDL_CONTROLLER_BUTTON b (paddle1 = R4, paddle2 = L4, paddle3 = R5,
-   paddle4 = L5, misc1 = the ... button), axis[a] is SDL_CONTROLLER_AXIS
+   SDL_GAMEPAD_BUTTON b (paddle1 = R4, paddle2 = L4, paddle3 = R5,
+   paddle4 = L5, misc1 = the ... button), axis[a] is SDL_GAMEPAD_AXIS
    a as SDL's Deck driver gives it to the joystick (sticks -32768..32767,
    y down; triggers -32768 released .. 32766 fully pressed). */
 typedef struct {
@@ -76,8 +78,9 @@ void hid_deck_set_log(int on);
    reads what the device sent and sets the virtual controller; looks for
    a device when there is none (now, then every 2 s). */
 void hid_deck_update(void);
-/* The virtual controller's SDL instance ID, or -1 when none is attached. */
-int hid_deck_instance(void);
+/* The virtual controller's SDL instance ID, or 0 (SDL's
+   invalid ID) when none is attached. */
+SDL_JoystickID hid_deck_instance(void);
 /* The device in use ("ROG Ally Controller (/dev/hidraw10)"), or "". */
 const char *hid_deck_describe(void);
 /* Close the device and detach the virtual controller. */
