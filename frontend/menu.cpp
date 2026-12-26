@@ -695,6 +695,13 @@ void menu_init(const menu_host *h)
     M.capture = M.confirm = -1;
 }
 
+void menu_set_gpu(SDL_GPUDevice *dev, SDL_GPUTextureFormat format) { ui_set_gpu(dev, format); }
+
+void menu_gpu_target(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target)
+{
+    ui_gpu_target(cmd, target);
+}
+
 void menu_shutdown(void)
 {
     if (!ui_ready())

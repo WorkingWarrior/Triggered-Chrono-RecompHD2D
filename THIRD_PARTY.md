@@ -109,7 +109,7 @@ reads them to populate `funcs.toml` / `unresolved.toml`.
 - **ocornut/imgui** (Dear ImGui), release `v1.92.9b`
   (<https://github.com/ocornut/imgui/releases/tag/v1.92.9b>; MIT, Omar Cornut; the
   release's `LICENSE.txt` is kept beside it) -- the immediate-mode GUI library, with
-  its SDL3, OpenGL 3 / ES 3 and SDL_Renderer 3 backends, vendored unmodified. The
+  its SDL3, OpenGL 3 / ES 3, SDL_Renderer 3 and SDL_GPU backends, vendored unmodified. The
   frontend's settings menu (`frontend/menu.cpp`) draws with it; nothing else uses it.
   Its stb headers (`imstb_*.h`, Sean Barrett) are public domain / MIT as their
   headers say. Also `fonts/Roboto-Medium.ttf` from the release's `misc/fonts/`

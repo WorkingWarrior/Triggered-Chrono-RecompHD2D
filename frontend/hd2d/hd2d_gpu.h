@@ -30,9 +30,23 @@ const char *hd2d_gpu_describe(void);
    driver can. 0, or -1 if it can't be done. */
 int hd2d_gpu_set_vsync(int on);
 
-/* Draw the frame to the window at its current size and present it. 1: shown;
-   0: skipped (minimized, or the GPU still busy without vsync); -1: error. */
-int hd2d_gpu_present(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st);
+/* A frame for the window, at its current size (*w x *h). 1: the picture is
+   recorded and overlays can draw over it (hd2d_gpu_target), then
+   hd2d_gpu_end; 0: skipped (minimized, or the GPU still busy without vsync);
+   -1: error; after either there is nothing to end. capture: the finished
+   frame, overlays and all, will be read back; such a frame is not skipped
+   for a busy GPU. */
+int hd2d_gpu_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st,
+                   int capture, int *w, int *h);
+/* Between begin and end: the frame's command buffer, no pass open, and the
+   texture the picture is in, of hd2d_gpu_format. */
+void hd2d_gpu_target(SDL_GPUCommandBuffer **cmd, SDL_GPUTexture **target);
+/* Submit and present. pixels: a captured frame's *w * *h * 4 bytes, B G R 0,
+   else NULL. 0, or -1. */
+int hd2d_gpu_end(uint8_t *pixels);
+
+SDL_GPUDevice *hd2d_gpu_device(void);
+SDL_GPUTextureFormat hd2d_gpu_format(void);
 
 /* Draw the frame offscreen and read it back: ow * oh * 4 bytes, B G R 0. */
 int hd2d_gpu_shot(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st,

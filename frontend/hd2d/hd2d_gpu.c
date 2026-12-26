@@ -41,6 +41,12 @@ static struct {
     SDL_GPUTexture *t_color, *t_layer, *t_lit, *t_mat, *t_osd;
     SDL_GPUSampler *nearest, *linear;
     SDL_GPUTransferBuffer *upload;
+    /* The frame between hd2d_gpu_begin and hd2d_gpu_end. */
+    SDL_GPUCommandBuffer *cmd;
+    SDL_GPUTexture *swap;
+    Uint32 w, h;
+    SDL_GPUTexture *t_cap;   /* a captured frame's */
+    SDL_GPUTransferBuffer *cap_buf;
     int osd_w, osd_h;   /* the message, in units (osd_text.h) */
     int vsync, failed;
     long shown, skipped;
@@ -154,7 +160,7 @@ int hd2d_gpu_init(SDL_Window *win)
     SDL_GPUTransferBufferCreateInfo tb = {.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
                                           .size = FRAME_BYTES + LAYER_BYTES};
     if (!(g.t_color = make_tex(SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, in, SCHED_WIDTH, SCHED_HEIGHT)) ||
-        !(g.t_layer = make_tex(SDL_GPU_TEXTUREFORMAT_R8_UINT, in, SCHED_WIDTH, SCHED_HEIGHT)) ||
+        !(g.t_layer = make_tex(SDL_GPU_TEXTUREFORMAT_R8_UNORM, in, SCHED_WIDTH, SCHED_HEIGHT)) ||
         !(g.t_lit = make_tex(LIT_FORMAT, target, SCHED_WIDTH, SCHED_HEIGHT)) ||
         !(g.t_mat = make_tex(MAT_FORMAT, target, SCHED_WIDTH, SCHED_HEIGHT)) ||
         !(g.nearest = make_sampler(SDL_GPU_FILTER_NEAREST)) ||
@@ -172,6 +178,8 @@ bad:
 void hd2d_gpu_shutdown(void)
 {
     if (g.dev) {
+        if (g.cmd)   /* on the way out in the middle of a frame */
+            hd2d_gpu_end(NULL);
         SDL_WaitForGPUIdle(g.dev);
         SDL_ReleaseGPUTransferBuffer(g.dev, g.upload);
         SDL_ReleaseGPUSampler(g.dev, g.nearest);
@@ -314,37 +322,144 @@ static int record(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL_
     return draw(cmd, pipe, &ct, 1, pic, 4, &pp, sizeof pp);
 }
 
-int hd2d_gpu_present(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st)
+SDL_GPUDevice *hd2d_gpu_device(void) { return g.dev; }
+
+SDL_GPUTextureFormat hd2d_gpu_format(void)
 {
-    if (!g.dev)
+    return g.dev ? SDL_GetGPUSwapchainTextureFormat(g.dev, g.win) : SDL_GPU_TEXTUREFORMAT_INVALID;
+}
+
+static void capture_free(void)
+{
+    if (g.t_cap)
+        SDL_ReleaseGPUTexture(g.dev, g.t_cap);
+    if (g.cap_buf)
+        SDL_ReleaseGPUTransferBuffer(g.dev, g.cap_buf);
+    g.t_cap = NULL;
+    g.cap_buf = NULL;
+}
+
+/* The swapchain can't be read back: a captured frame is drawn into a texture
+   of its format and size, which hd2d_gpu_end reads and copies to the window. */
+static int capture_make(void)
+{
+    SDL_GPUTransferBufferCreateInfo ci = {.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,
+                                          .size = g.w * g.h * 4};
+    g.t_cap = make_tex(hd2d_gpu_format(),
+                       SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, (int)g.w,
+                       (int)g.h);
+    g.cap_buf = g.t_cap ? SDL_CreateGPUTransferBuffer(g.dev, &ci) : NULL;
+    if (g.cap_buf)
+        return 0;
+    capture_free();
+    return -1;
+}
+
+int hd2d_gpu_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st,
+                   int capture, int *w, int *h)
+{
+    if (!g.dev || g.cmd)
         return -1;
     SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(g.dev);
     if (!cmd)
         return fail("no command buffer");
-    SDL_GPUTexture *out = NULL;
-    Uint32 w = 0, h = 0;
+    g.swap = NULL;
     /* Paced by the timer, a busy GPU costs a picture, not the game's time. */
-    bool ok = g.vsync ? SDL_WaitAndAcquireGPUSwapchainTexture(cmd, g.win, &out, &w, &h)
-                      : SDL_AcquireGPUSwapchainTexture(cmd, g.win, &out, &w, &h);
+    bool ok = g.vsync || capture
+                  ? SDL_WaitAndAcquireGPUSwapchainTexture(cmd, g.win, &g.swap, &g.w, &g.h)
+                  : SDL_AcquireGPUSwapchainTexture(cmd, g.win, &g.swap, &g.w, &g.h);
     if (!ok) {
+        fail("no swapchain texture");
         SDL_CancelGPUCommandBuffer(cmd);
-        return fail("no swapchain texture");
-    }
-    int bad = 0, drawn = 0;
-    if (out && w >= 8 && h >= 8) {
-        hd2d_frame f;
-        hd2d_frame_begin(bgrx, layers, st, (int)w, (int)h, 0, &f);
-        bad = record(cmd, g.p_window, out, bgrx, layers, &f);
-        drawn = !bad;
-    }
-    if (bad)
-        fail("cannot draw the frame");
-    if (!SDL_SubmitGPUCommandBuffer(cmd))
-        return fail("cannot submit the frame");
-    if (bad)
         return -1;
-    drawn ? g.shown++ : g.skipped++;
-    return drawn;
+    }
+    if (!g.swap || g.w < 8 || g.h < 8) {
+        g.skipped++;
+        return SDL_SubmitGPUCommandBuffer(cmd) ? 0 : fail("cannot submit the frame");
+    }
+    hd2d_frame f;
+    hd2d_frame_begin(bgrx, layers, st, (int)g.w, (int)g.h, 0, &f);
+    if ((capture && capture_make()) ||
+        record(cmd, g.p_window, g.t_cap ? g.t_cap : g.swap, bgrx, layers, &f)) {
+        fail("cannot draw the frame");
+        SDL_SubmitGPUCommandBuffer(cmd);   /* (one with a swapchain texture can't be cancelled) */
+        capture_free();
+        return -1;
+    }
+    g.cmd = cmd;
+    *w = (int)g.w;
+    *h = (int)g.h;
+    return 1;
+}
+
+void hd2d_gpu_target(SDL_GPUCommandBuffer **cmd, SDL_GPUTexture **target)
+{
+    *cmd = g.cmd;
+    *target = !g.cmd ? NULL : g.t_cap ? g.t_cap : g.swap;
+}
+
+static void download(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *t, SDL_GPUTransferBuffer *b,
+                     Uint32 w, Uint32 h)
+{
+    SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
+    if (!cp)
+        return;
+    SDL_GPUTextureRegion src = {.texture = t, .w = w, .h = h, .d = 1};
+    SDL_GPUTextureTransferInfo dst = {.transfer_buffer = b};
+    SDL_DownloadFromGPUTexture(cp, &src, &dst);
+    SDL_EndGPUCopyPass(cp);
+}
+
+/* Submit cmd, wait for it, and take the n pixels it downloaded as B G R 0. */
+static int submit_and_read(SDL_GPUCommandBuffer *cmd, SDL_GPUTransferBuffer *b, int rgba,
+                           Uint32 n, uint8_t *out)
+{
+    SDL_GPUFence *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+    if (!fence)
+        return -1;
+    const uint8_t *p = SDL_WaitForGPUFences(g.dev, true, &fence, 1)
+                           ? SDL_MapGPUTransferBuffer(g.dev, b, false) : NULL;
+    SDL_ReleaseGPUFence(g.dev, fence);
+    if (!p)
+        return -1;
+    for (Uint32 k = 0; k < n * 4; k += 4) {
+        out[k] = p[k + (rgba ? 2 : 0)];
+        out[k + 1] = p[k + 1];
+        out[k + 2] = p[k + (rgba ? 0 : 2)];
+        out[k + 3] = 0;
+    }
+    SDL_UnmapGPUTransferBuffer(g.dev, b);
+    return 0;
+}
+
+int hd2d_gpu_end(uint8_t *pixels)
+{
+    if (!g.cmd)
+        return -1;
+    SDL_GPUCommandBuffer *cmd = g.cmd;
+    g.cmd = NULL;
+    int r = 0;
+    if (g.t_cap) {
+        SDL_GPUBlitInfo bi = {.source = {.texture = g.t_cap, .w = g.w, .h = g.h},
+                              .destination = {.texture = g.swap, .w = g.w, .h = g.h},
+                              .load_op = SDL_GPU_LOADOP_DONT_CARE,
+                              .filter = SDL_GPU_FILTER_NEAREST};
+        SDL_BlitGPUTexture(cmd, &bi);
+    }
+    if (g.t_cap && pixels) {
+        download(cmd, g.t_cap, g.cap_buf, g.w, g.h);
+        r = submit_and_read(cmd, g.cap_buf,
+                            hd2d_gpu_format() == SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, g.w * g.h,
+                            pixels);
+    } else {
+        r = SDL_SubmitGPUCommandBuffer(cmd) && !pixels ? 0 : -1;
+    }
+    if (r)
+        fail("cannot submit the frame");
+    else
+        g.shown++;
+    capture_free();
+    return r;
 }
 
 int hd2d_gpu_shot(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st,
@@ -362,25 +477,12 @@ int hd2d_gpu_shot(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_st
         hd2d_frame f;
         hd2d_frame_begin(bgrx, layers, st, ow, oh, 1, &f);
         int bad = record(cmd, g.p_shot, t, bgrx, layers, &f);
-        SDL_GPUCopyPass *cp = bad ? NULL : SDL_BeginGPUCopyPass(cmd);
-        if (cp) {
-            SDL_GPUTextureRegion src = {.texture = t, .w = (Uint32)ow, .h = (Uint32)oh, .d = 1};
-            SDL_GPUTextureTransferInfo dst = {.transfer_buffer = b};
-            SDL_DownloadFromGPUTexture(cp, &src, &dst);
-            SDL_EndGPUCopyPass(cp);
+        if (bad) {
+            SDL_CancelGPUCommandBuffer(cmd);
+        } else {
+            download(cmd, t, b, (Uint32)ow, (Uint32)oh);
+            r = submit_and_read(cmd, b, 0, (Uint32)ow * (Uint32)oh, out);
         }
-        SDL_GPUFence *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
-        const uint8_t *p = NULL;
-        if (cp && fence && SDL_WaitForGPUFences(g.dev, true, &fence, 1))
-            p = SDL_MapGPUTransferBuffer(g.dev, b, false);
-        if (p) {
-            memcpy(out, p, ci.size);
-            for (Uint32 k = 3; k < ci.size; k += 4)
-                out[k] = 0;
-            SDL_UnmapGPUTransferBuffer(g.dev, b);
-            r = 0;
-        }
-        SDL_ReleaseGPUFence(g.dev, fence);
     }
     if (r)
         fprintf(stderr, "hd2d_gpu: screenshot: %s\n", SDL_GetError());

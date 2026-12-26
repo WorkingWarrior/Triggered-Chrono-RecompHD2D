@@ -266,12 +266,13 @@ if(SDL3_FOUND)
 
     # port: the in-game settings menu (frontend/menu.h) and Dear ImGui
     # (third_party/imgui, MIT, vendored unmodified), with its SDL3,
-    # OpenGL 3 / ES 3 and SDL_Renderer backends.
+    # OpenGL 3 / ES 3, SDL_Renderer and SDL_GPU backends.
     set(CT_IMGUI ${CMAKE_SOURCE_DIR}/third_party/imgui)
     add_library(ct_imgui STATIC ${CT_IMGUI}/imgui.cpp ${CT_IMGUI}/imgui_draw.cpp
         ${CT_IMGUI}/imgui_tables.cpp ${CT_IMGUI}/imgui_widgets.cpp
         ${CT_IMGUI}/backends/imgui_impl_sdl3.cpp ${CT_IMGUI}/backends/imgui_impl_opengl3.cpp
-        ${CT_IMGUI}/backends/imgui_impl_sdlrenderer3.cpp)
+        ${CT_IMGUI}/backends/imgui_impl_sdlrenderer3.cpp
+        ${CT_IMGUI}/backends/imgui_impl_sdlgpu3.cpp)
     target_include_directories(ct_imgui PUBLIC ${CT_IMGUI} ${CT_IMGUI}/backends)
     target_compile_definitions(ct_imgui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS
         IMGUI_DISABLE_OBSOLETE_FUNCTIONS)

@@ -18,8 +18,9 @@ Files taken, as they are in the release:
   `imstb_textedit.h`, `imstb_truetype.h` (the stb parts are public domain / MIT,
   Sean Barrett, as their headers say);
 - `backends/`: the SDL3 platform backend (`imgui_impl_sdl3.*`), the OpenGL 3 / ES 3
-  renderer (`imgui_impl_opengl3.*`, `imgui_impl_opengl3_loader.h`) and the
-  SDL_Renderer 3 renderer (`imgui_impl_sdlrenderer3.*`);
+  renderer (`imgui_impl_opengl3.*`, `imgui_impl_opengl3_loader.h`), the
+  SDL_Renderer 3 renderer (`imgui_impl_sdlrenderer3.*`) and the SDL_GPU renderer
+  (`imgui_impl_sdlgpu3.*`, `imgui_impl_sdlgpu3_shaders.h`);
 - `fonts/Roboto-Medium.ttf` from the release's `misc/fonts/` (Roboto by Christian
   Robertson, Apache License 2.0, `LICENSES/Apache-2.0.txt`; SHA-256
   `8559132c89ad51d8a2ba5b171887a44a7ba93776e205f553573de228e64b45f8`). The build

@@ -12,7 +12,7 @@
 #version 450
 
 layout(set = 2, binding = 0) uniform sampler2D uColor;    // B8G8R8A8: .rgb is RGB
-layout(set = 2, binding = 1) uniform usampler2D uLayer;   // z level << 4 | math << 3 | layer
+layout(set = 2, binding = 1) uniform sampler2D uLayer;    // R8_UNORM: layerAt
 layout(std140, set = 3, binding = 0) uniform Params {
     vec4 uAmount;     // relief, shadow, ao, rim
     vec4 uLightDir;   // towards the light, x right, y down, z viewer
@@ -50,7 +50,11 @@ int classOf(uint l)
     return C_FAR;          // low BG3 / BG4 planes, behind everything
 }
 
-int classAt(ivec2 p) { return classOf(texelFetch(uLayer, clampP(p), 0).r); }
+// The byte: z level << 4 | math << 3 | layer. (SDL_GPU samples no integer
+// textures; every byte / 255 comes back exactly.)
+uint layerAt(ivec2 p) { return uint(texelFetch(uLayer, p, 0).r * 255.0 + 0.5); }
+
+int classAt(ivec2 p) { return classOf(layerAt(clampP(p))); }
 
 float depthOf(int c)
 {
@@ -77,7 +81,7 @@ void main()
     gSize = textureSize(uColor, 0);
     ivec2 p = ivec2(gl_FragCoord.xy);
     vec3 col = colorAt(p);
-    uint lb = texelFetch(uLayer, p, 0).r;
+    uint lb = layerAt(p);
     int c = classOf(lb);
     float depth = depthOf(c);
     float zl = float(int(lb >> 4)) / 31.0;

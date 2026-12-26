@@ -539,7 +539,7 @@ static SDL_Window *win;
 static SDL_GLContext glctx;
 static int hd2d_mode, log_gpu, gl_es;   /* gl_es: the context is OpenGL ES (port: menu) */
 /* --hd2d-backend: HD-2D through SDL_GPU (hd2d_gpu.h, a prototype) instead of
-   OpenGL, the default. No menus, touch overlay, asset pack art or HD text. */
+   OpenGL, the default. No touch overlay, asset pack art or HD text. */
 static int gpu_mode;
 
 /* The PPU's behind G-buffer: only while the look and the backend use it. */
@@ -802,20 +802,44 @@ static void take_shots(long f)
     }
 }
 
-/* The SDL_GPU backend's present. */
+/* The SDL_GPU backend's present: the picture, the menu or the overlays over
+   it. The shots of the window are of the frame it shows, read back as it is
+   presented (the GL path reads the back buffer just before). */
 static void present_gpu(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st)
 {
-    if (window_shot_path && window_shot_frame == (frontend_ready ? sched_frame_count() : -1)) {
-        /* The swapchain can't be read back: the same picture, offscreen. */
-        int sw = shot_w, sh = shot_h;
-        SDL_GetWindowSizeInPixels(win, &shot_w, &shot_h);
-        int ok = write_shot(window_shot_path, bgrx, layers, NULL, NULL, st);
-        fprintf(stderr, "ct_sdl: window: %s %s (%dx%d)\n", ok ? "wrote" : "cannot write",
-                window_shot_path, shot_w, shot_h);
-        shot_w = sw, shot_h = sh;
+    int w, h;
+    int menu = ui_is_open();   /* (drawing it may close it) */
+    int menu_due = menu && menu_shot_path;
+    int window_due = window_shot_path &&
+                     window_shot_frame == (frontend_ready ? sched_frame_count() : -1);
+    if (hd2d_gpu_begin(bgrx, layers, st, menu_due || window_due, &w, &h) <= 0)
+        return;
+    SDL_GPUCommandBuffer *cmd;
+    SDL_GPUTexture *target;
+    hd2d_gpu_target(&cmd, &target);
+    menu_gpu_target(cmd, target);
+    if (menu) {
+        ui_draw(w, h);
+    } else if (frontend_ready) {
+        padtest_draw(w, h);
+        overlays_present(w, h);
+    }
+    menu_gpu_target(NULL, NULL);
+    uint8_t *px = menu_due || window_due ? malloc((size_t)w * h * 4) : NULL;
+    int ok = !hd2d_gpu_end(px) && px;
+    if (menu_due) {
+        int wrote = ok && !png_write_bgrx(menu_shot_path, px, w, h);
+        fprintf(stderr, "ct_sdl: menu: %s %s (%dx%d)\n", wrote ? "wrote" : "cannot write",
+                menu_shot_path, w, h);
+        menu_shot_path = NULL;
+    }
+    if (window_due) {
+        int wrote = ok && !png_write_bgrx(window_shot_path, px, w, h);
+        fprintf(stderr, "ct_sdl: window: %s %s (%dx%d)\n", wrote ? "wrote" : "cannot write",
+                window_shot_path, w, h);
         window_shot_path = NULL;
     }
-    hd2d_gpu_present(bgrx, layers, st);
+    free(px);
 }
 
 static void present_hd2d(void)
@@ -1206,9 +1230,7 @@ static void menu_action(ct_action a, int down, void *user)
     (void)user;
     if (!down)
         return;
-    if (gpu_mode)
-        osd("Menu: only with the OpenGL backend");
-    else if (!menu_ready)
+    if (!menu_ready)
         osd("Menu: [@quicksave] save  [@quickload] load  [@ffwd] fast-forward");
     else if (menu_is_open())
         menu_close();
@@ -1225,9 +1247,7 @@ static void quickmenu_action(ct_action a, int down, void *user)
     (void)user;
     if (!down)
         return;
-    if (gpu_mode)
-        look_cycle();   /* no menus there: F1 steps through the looks */
-    else if (!menu_ready)
+    if (!menu_ready)
         osd("Quick menu: not available yet");
     else if (menu_is_open())
         menu_close();
@@ -1536,8 +1556,9 @@ static int get_pack(void *u) { return pack_position(packs_listed[(intptr_t)u]); 
 /* The loaded packs again, from pack_names, live in the GL renderer. */
 static void packs_apply(void)
 {
-    if (!hd2d_mode) {
-        osd("Packs: used from the next start in HD-2D");
+    if (!hd2d_mode || gpu_mode) {
+        osd(gpu_mode ? "Packs: used from the next start with OpenGL"
+                     : "Packs: used from the next start in HD-2D");
         return;
     }
     packs_unload();
@@ -1597,7 +1618,7 @@ static void run_pack_reload(void *u)
     snprintf(msg, sizeof msg, n < 0 ? "Packs: none readable" : "Packs reloaded: %d", n);
     osd(msg);
 }
-static int can_reload(void *u) { (void)u; return hd2d_mode && n_pack_names > 0; }
+static int can_reload(void *u) { (void)u; return hd2d_mode && !gpu_mode && n_pack_names > 0; }
 
 static void pack_dump_live_close(void)
 {
@@ -3176,9 +3197,11 @@ static int open_window(const char *title, int scale, int fullscreen)
                 hd2d_mode ? "HD-2D" : SDL_GetRendererName(ren));
     }
     choose_pacing();
-    if (!gpu_mode) {   /* port: the menu draws over this window (set up when first opened) */
+    {   /* port: the menu draws over this window (set up when first opened) */
         menu_host mh = {win, hd2d_mode ? NULL : ren, gl_es, APP_NAME, CT_VERSION};
         menu_init(&mh);
+        if (gpu_mode)
+            menu_set_gpu(hd2d_gpu_device(), hd2d_gpu_format());
         static const quickmenu_hooks qh_hooks = {look_cycle, look_enabled, qol_save_slot,
                                                  qol_load_slot};
         quickmenu_set_hooks(&qh_hooks);

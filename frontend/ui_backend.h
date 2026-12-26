@@ -3,7 +3,7 @@
  *
  * port: the Dear ImGui backend both menus share (menu.h, quickmenu.h):
  * one ImGui context over either picture (the HD-2D renderer's OpenGL 3 /
- * ES 3 frame, or the plain picture's SDL_Renderer), the font, the frame
+ * ES 3 or SDL_GPU frame, or the plain picture's SDL_Renderer), the font, the frame
  * begin / end, the glyph pictures (glyphs.h, the Kenney set) as ImGui
  * textures, and the read-back for screenshots. Set up on first use; the
  * host (window, renderer, GL kind) is given once by menu_init.
@@ -17,6 +17,9 @@
 
 /* Once the window (and renderer or GL context) exists. ren NULL: GL path. */
 void ui_set_host(SDL_Window *win, SDL_Renderer *ren, int gles);
+/* The SDL_GPU path (menu.h: menu_set_gpu, menu_gpu_target). */
+void ui_set_gpu(SDL_GPUDevice *dev, SDL_GPUTextureFormat format);
+void ui_gpu_target(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target);
 int ui_have_host(void);
 SDL_Window *ui_window(void);
 /* Create the context and backends on first use. 0 when there is no host. */

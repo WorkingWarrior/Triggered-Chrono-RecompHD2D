@@ -40,7 +40,13 @@ typedef struct {
 /* Once the window (and renderer or GL context) exists. Nothing is set up
    until the menu first opens. */
 void menu_init(const menu_host *h);
-/* Before the window, renderer or GL context go. */
+/* The SDL_GPU backend instead of GL (host.ren NULL), after menu_init: what is
+   drawn goes to targets of this format. Before each frame's drawing, its
+   command buffer (no pass open) and the target the picture is in already;
+   NULLs once they are submitted. */
+void menu_set_gpu(SDL_GPUDevice *dev, SDL_GPUTextureFormat format);
+void menu_gpu_target(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target);
+/* Before the window, renderer, GL context or GPU device go. */
 void menu_shutdown(void);
 
 void menu_open(void);
@@ -59,7 +65,8 @@ void menu_tick(unsigned ms);
    renderer's target) at w x h pixels; the caller presents. */
 void menu_draw(int w, int h);
 /* Read back what is in the back buffer (after menu_draw, before the
-   present) and write it to path as PNG. 0 on success. */
+   present) and write it to path as PNG. 0 on success. Not with SDL_GPU,
+   where the caller captures the frame (hd2d_gpu_begin). */
 int menu_shot(const char *path, int w, int h);
 
 /* A small checklist panel in the top-right corner, while the menu is

@@ -20,6 +20,7 @@ extern "C" {
 #include "imgui_internal.h"   /* RegisterUserTexture */
 #include "imgui_impl_opengl3.h"
 #include "imgui_impl_sdl3.h"
+#include "imgui_impl_sdlgpu3.h"
 #include "imgui_impl_sdlrenderer3.h"
 
 #ifdef CT_MENU_FONT
@@ -40,6 +41,10 @@ struct Ui {
     SDL_Window *win;
     SDL_Renderer *ren;
     int gles, have_host, ready;
+    SDL_GPUDevice *gpu;   /* the SDL_GPU path, when set */
+    SDL_GPUTextureFormat gpu_format;
+    SDL_GPUCommandBuffer *cmd;   /* this frame's */
+    SDL_GPUTexture *target;
     ImFont *font;
     GlyphTex glyphs[64];
     int n_glyphs;
@@ -82,6 +87,18 @@ void ui_set_host(SDL_Window *win, SDL_Renderer *ren, int gles)
     U.have_host = 1;
 }
 
+void ui_set_gpu(SDL_GPUDevice *dev, SDL_GPUTextureFormat format)
+{
+    U.gpu = dev;
+    U.gpu_format = format;
+}
+
+void ui_gpu_target(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target)
+{
+    U.cmd = cmd;
+    U.target = target;
+}
+
 int ui_have_host(void) { return U.have_host; }
 SDL_Window *ui_window(void) { return U.win; }
 int ui_ready(void) { return U.ready; }
@@ -109,6 +126,12 @@ int ui_ensure(void)
     if (U.ren) {
         ImGui_ImplSDL3_InitForSDLRenderer(U.win, U.ren);
         ImGui_ImplSDLRenderer3_Init(U.ren);
+    } else if (U.gpu) {
+        ImGui_ImplSDL3_InitForSDLGPU(U.win);
+        ImGui_ImplSDLGPU3_InitInfo info;
+        info.Device = U.gpu;
+        info.ColorTargetFormat = U.gpu_format;
+        ImGui_ImplSDLGPU3_Init(&info);
     } else {
         ImGui_ImplSDL3_InitForOpenGL(U.win, SDL_GL_GetCurrentContext());
         ImGui_ImplOpenGL3_Init(U.gles ? "#version 300 es" : "#version 330 core");
@@ -117,7 +140,7 @@ int ui_ensure(void)
     ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, NULL, 0);
     U.ready = 1;
     fprintf(stderr, "ct_sdl: menu: Dear ImGui %s, %s renderer\n", ImGui::GetVersion(),
-            U.ren ? "SDL_Renderer" : U.gles ? "OpenGL ES 3" : "OpenGL 3");
+            U.ren ? "SDL_Renderer" : U.gpu ? "SDL_GPU" : U.gles ? "OpenGL ES 3" : "OpenGL 3");
     return 1;
 }
 
@@ -127,6 +150,8 @@ void ui_shutdown(void)
         return;
     if (U.ren)
         ImGui_ImplSDLRenderer3_Shutdown();
+    else if (U.gpu)
+        ImGui_ImplSDLGPU3_Shutdown();
     else
         ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
@@ -157,6 +182,8 @@ void ui_frame_begin(int w, int h)
     ui_collect_retired();
     if (U.ren)
         ImGui_ImplSDLRenderer3_NewFrame();
+    else if (U.gpu)
+        ImGui_ImplSDLGPU3_NewFrame();
     else
         ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplSDL3_NewFrame();
@@ -167,6 +194,11 @@ void ui_frame_begin(int w, int h)
         io.DisplaySize = ImVec2((float)w, (float)h);
         io.DisplayFramebufferScale = ImVec2(1, 1);
     }
+    /* While a window is being resized its swapchain can lag behind SDL's
+       size, and a scissor outside the target isn't allowed. */
+    if (U.gpu)
+        io.DisplayFramebufferScale =
+            ImVec2((float)w / io.DisplaySize.x, (float)h / io.DisplaySize.y);
 }
 
 void ui_frame_end(void)
@@ -174,6 +206,20 @@ void ui_frame_end(void)
     ImGui::Render();
     if (U.ren) {
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), U.ren);
+    } else if (U.gpu) {
+        if (!U.cmd || !U.target)
+            return;
+        ImDrawData *dd = ImGui::GetDrawData();
+        ImGui_ImplSDLGPU3_PrepareDrawData(dd, U.cmd);
+        SDL_GPUColorTargetInfo ct = {};
+        ct.texture = U.target;
+        ct.load_op = SDL_GPU_LOADOP_LOAD;   /* over the picture */
+        ct.store_op = SDL_GPU_STOREOP_STORE;
+        SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(U.cmd, &ct, 1, NULL);
+        if (rp) {
+            ImGui_ImplSDLGPU3_RenderDrawData(dd, U.cmd, rp);
+            SDL_EndGPURenderPass(rp);
+        }
     } else {
         typedef void (*bind_fn)(unsigned, unsigned);
         static bind_fn bind = (bind_fn)SDL_GL_GetProcAddress("glBindFramebuffer");
@@ -274,6 +320,8 @@ float ui_draw_glyph(ImDrawList *dl, const char *token, ImVec2 p, float hgt, floa
 
 int ui_shot(const char *path, int w, int h)
 {
+    if (U.gpu)   /* nothing to read before the submit: main.c captures the frame */
+        return -1;
     unsigned char *px = (unsigned char *)malloc((size_t)w * h * 4);
     if (!px)
         return -1;
