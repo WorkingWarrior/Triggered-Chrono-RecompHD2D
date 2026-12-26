@@ -89,7 +89,7 @@ endfunction()
 ct_game_exe(ct_boot ${CMAKE_SOURCE_DIR}/tools/ct_boot.c ${CMAKE_SOURCE_DIR}/tools/tas_resync.c)
 target_link_libraries(ct_boot ct_packs)   # port: --music-pack (music.h)
 set_target_properties(ct_boot PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
-if(SDL2_FOUND)
+if(SDL3_FOUND)
     ct_game_exe(ct_sdl ${CMAKE_SOURCE_DIR}/frontend/main.c ${CMAKE_SOURCE_DIR}/frontend/saves.c
         ${CMAKE_SOURCE_DIR}/frontend/qol.c   # port: quality of life (qol.h)
         ${CMAKE_SOURCE_DIR}/frontend/padtest.c   # port: the controller test (padtest.h)
@@ -156,7 +156,7 @@ list(APPEND ct_game_tests sprites_leene sprites_follower)
 # programs and fails the module, the static programs, and ROM pieces.
 set(ct_dist_pass $<TARGET_FILE:ct_boot_engine>)
 set(ct_dist_fail $<TARGET_FILE:ct_game_module> $<TARGET_FILE:ct_boot>)
-if(SDL2_FOUND)
+if(SDL3_FOUND)
     list(APPEND ct_dist_pass $<TARGET_FILE:ct_sdl_engine>)
     list(APPEND ct_dist_fail $<TARGET_FILE:ct_sdl>)
 endif()
@@ -425,7 +425,7 @@ add_test(NAME coop_cycle_off COMMAND ct_boot --frames 14420 --script
     ${GAME_DIR}/test/replay/coop_battle.txt --input 14400-14403:right --expect-wram 14420:95D5=1)
 list(APPEND ct_game_tests coop_mash coop_cycle coop_cycle_off)
 
-if(SDL2_FOUND)
+if(SDL3_FOUND)
     # The frontend itself, headless (SDL dummy drivers), unpaced. port: every
     # ct_sdl test runs with --no-save, so none reads or writes a save file.
     add_test(NAME sdl_boot COMMAND ct_sdl --frames 300 --fast --require-render --no-save)

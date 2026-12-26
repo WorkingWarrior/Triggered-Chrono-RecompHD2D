@@ -40,7 +40,7 @@ file(MAKE_DIRECTORY ${CT_TEST_XDG}/config)
 file(WRITE ${CT_TEST_XDG}/data/ct-recomp/hd2d/settings.ini "hid_deck=off\nrumble=off\n")
 
 # port: Android (docs/ANDROID-BUILD.md), from android/'s Gradle build: the
-# engine and frontend as libmain.so (SDL's Java side loads it), SDL2 built
+# engine and frontend as libmain.so (SDL's Java side loads it), SDL3 built
 # from source, no Python, tests or install. Implies CT_ENGINE_ONLY.
 option(CT_ANDROID "Build libmain.so for the Android app (android/)" OFF)
 if(CT_ANDROID)
@@ -122,56 +122,57 @@ add_library(ct_sched STATIC runtime/sched.c runtime/overlay.c
 target_link_libraries(ct_sched PUBLIC ct_interp)
 target_compile_options(ct_sched PRIVATE ${CT_WARN})
 
-# ---- SDL2 input mapping (optional: skipped when SDL2 isn't installed) ----
-if(CT_ANDROID)
-    # port: SDL2 2.32.10 built here as libSDL2.so. android/app/build.gradle
-    # unpacks the release tarball (SHA-256 checked) for its Java sources and
-    # passes CT_SDL2_SOURCE_DIR; without it CMake fetches the same tarball.
-    set(CT_SDL2_SOURCE_DIR "" CACHE PATH "Unpacked SDL2-2.32.10 source (Android)")
-    if(NOT EXISTS "${CT_SDL2_SOURCE_DIR}/CMakeLists.txt")   # e.g. an IDE sync before fetchSdl
-        include(FetchContent)
-        FetchContent_Declare(sdl2_src
-            URL https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz
-            URL_HASH SHA256=5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
-            DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-        FetchContent_GetProperties(sdl2_src)
-        if(NOT sdl2_src_POPULATED)
-            FetchContent_Populate(sdl2_src)
-        endif()
-        set(CT_SDL2_SOURCE_DIR ${sdl2_src_SOURCE_DIR})
+# ---- SDL3 (optional: the frontends are skipped without it) ----
+# An installed SDL3 (its CMake package) by default. CT_SDL3_BUILD builds the
+# pinned release instead, from CT_SDL3_SOURCE_DIR when it is given (an
+# unpacked tarball), else downloaded; Android always does.
+set(CT_SDL3_VERSION 3.4.22)
+set(CT_SDL3_URL https://github.com/libsdl-org/SDL/releases/download/release-${CT_SDL3_VERSION}/SDL3-${CT_SDL3_VERSION}.tar.gz)
+set(CT_SDL3_SHA256 60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427)
+option(CT_SDL3_BUILD "Build the pinned SDL3 release from source" OFF)
+set(CT_SDL3_SOURCE_DIR "" CACHE PATH "Unpacked SDL3-${CT_SDL3_VERSION} source for CT_SDL3_BUILD")
+# Hosts with the SDL3 runtime but no development package (immutable distros
+# such as Bazzite): take the headers from the official release tarball and
+# link the system library. Packaging builds (Flatpak, AppImage) use
+# find_package or a source build instead.
+option(CT_SDL3_SYSTEM_LIB "Use the system libSDL3 with release-tarball headers" ON)
+macro(ct_fetch_sdl3)   # sets sdl3_src_SOURCE_DIR; nothing is configured or built
+    include(FetchContent)
+    FetchContent_Declare(sdl3_src URL ${CT_SDL3_URL} URL_HASH SHA256=${CT_SDL3_SHA256}
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_GetProperties(sdl3_src)
+    if(NOT sdl3_src_POPULATED)
+        FetchContent_Populate(sdl3_src)
+    endif()
+endmacro()
+if(CT_ANDROID OR CT_SDL3_BUILD)
+    if(NOT EXISTS "${CT_SDL3_SOURCE_DIR}/CMakeLists.txt")   # e.g. an IDE sync before fetchSdl
+        ct_fetch_sdl3()
+        set(CT_SDL3_SOURCE_DIR ${sdl3_src_SOURCE_DIR})
     endif()
     set(SDL_SHARED ON CACHE BOOL "" FORCE)
     set(SDL_STATIC OFF CACHE BOOL "" FORCE)
-    set(SDL_TEST OFF CACHE BOOL "" FORCE)
-    set(SDL2_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
-    add_subdirectory(${CT_SDL2_SOURCE_DIR} ${CMAKE_BINARY_DIR}/sdl2 EXCLUDE_FROM_ALL)
-    set(SDL2_FOUND TRUE)
+    set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+    set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+    set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
+    add_subdirectory(${CT_SDL3_SOURCE_DIR} ${CMAKE_BINARY_DIR}/sdl3 EXCLUDE_FROM_ALL)
+    set(SDL3_FOUND TRUE)
+    message(STATUS "SDL3: ${CT_SDL3_VERSION}, built from source")
 else()
-    find_package(SDL2 CONFIG QUIET)
-endif()
-# Hosts with the SDL2 runtime but no development package (immutable distros
-# such as Bazzite): take the headers from the official release tarball and
-# link the system library. Packaging builds (Flatpak, AppImage) have a full
-# SDK and use find_package or a source build instead.
-option(CT_SDL2_SYSTEM_LIB "Use the system libSDL2 with release-tarball headers" ON)
-if(NOT SDL2_FOUND AND CT_SDL2_SYSTEM_LIB)
-    find_library(CT_SDL2_LIB NAMES SDL2-2.0 libSDL2-2.0.so.0)
-    if(CT_SDL2_LIB)
-        include(FetchContent)
-        FetchContent_Declare(sdl2_headers
-            URL https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz
-            URL_HASH SHA256=5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
-            DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-        FetchContent_GetProperties(sdl2_headers)
-        if(NOT sdl2_headers_POPULATED)
-            FetchContent_Populate(sdl2_headers)   # headers only: never built
+    find_package(SDL3 CONFIG QUIET)
+    if(SDL3_FOUND)
+        message(STATUS "SDL3: ${SDL3_VERSION}, ${SDL3_DIR}")
+    elseif(CT_SDL3_SYSTEM_LIB)
+        find_library(CT_SDL3_LIB NAMES SDL3 libSDL3.so.0)
+        if(CT_SDL3_LIB)
+            ct_fetch_sdl3()
+            add_library(SDL3::SDL3 UNKNOWN IMPORTED)
+            set_target_properties(SDL3::SDL3 PROPERTIES
+                IMPORTED_LOCATION ${CT_SDL3_LIB}
+                INTERFACE_INCLUDE_DIRECTORIES ${sdl3_src_SOURCE_DIR}/include)
+            set(SDL3_FOUND TRUE)
+            message(STATUS "SDL3: system ${CT_SDL3_LIB}, headers from ${CT_SDL3_VERSION}")
         endif()
-        add_library(SDL2::SDL2 UNKNOWN IMPORTED)
-        set_target_properties(SDL2::SDL2 PROPERTIES
-            IMPORTED_LOCATION ${CT_SDL2_LIB}
-            INTERFACE_INCLUDE_DIRECTORIES ${sdl2_headers_SOURCE_DIR}/include)
-        set(SDL2_FOUND TRUE)
-        message(STATUS "SDL2: system ${CT_SDL2_LIB}, headers from 2.32.10")
     endif()
 endif()
 # port: asset packs (frontend/packs, docs/ASSET-PACKS.md): content keys,
@@ -193,7 +194,7 @@ target_include_directories(ct_hdtext PUBLIC frontend runtime PRIVATE third_party
 target_compile_options(ct_hdtext PRIVATE ${CT_WARN})
 set_source_files_properties(frontend/hdtext_ttf.c PROPERTIES COMPILE_OPTIONS "-w")
 target_link_libraries(ct_hdtext PUBLIC m)
-if(SDL2_FOUND)
+if(SDL3_FOUND)
     # port: the on-screen touch controller (touch.h) and its GL drawer.
     add_library(ct_input STATIC frontend/input.c frontend/touch.c frontend/touch_gl.c
         frontend/device.c   # port: device.c: Steam Game Mode, Steam Deck (HANDHELD.md)
@@ -202,11 +203,12 @@ if(SDL2_FOUND)
         # port: frontend actions, their bindings, button glyphs in messages
         frontend/actions.c frontend/bindings.c frontend/glyphs.c frontend/osd_text.c
         frontend/settings.c    # port: the settings registry (settings.h)
+        frontend/render_read.c # port: a renderer's pixels, for screenshots
         frontend/overlays.c    # port: the corner overlays' data (overlays.h; needs qol.c)
         frontend/timectl.c frontend/timectl_ring.c)   # port: rewind, slow motion, frame step (timectl.h)
     target_include_directories(ct_input PUBLIC frontend)
     target_include_directories(ct_input PRIVATE runtime)   # port: rumble.h (rumble_out.c)
-    target_link_libraries(ct_input PUBLIC SDL2::SDL2 m)
+    target_link_libraries(ct_input PUBLIC SDL3::SDL3 m)
     target_compile_options(ct_input PRIVATE ${CT_WARN})
     # port: the button glyphs (third_party/glyphs, Kenney Input Prompts,
     # CC0) as coverage masks in a generated header. The Android build has
@@ -259,21 +261,21 @@ if(SDL2_FOUND)
     add_library(ct_hd2d STATIC frontend/hd2d/hd2d.c frontend/hd2d/scene3d.c
         frontend/hd2d/scene3d_world.c ${CT_HD2D_GEN})
     target_include_directories(ct_hd2d PUBLIC frontend PRIVATE ${CMAKE_BINARY_DIR}/hd2d_gen)
-    target_link_libraries(ct_hd2d PUBLIC SDL2::SDL2 ct_runtime ct_input m)   # port: ct_input: osd_text.h
+    target_link_libraries(ct_hd2d PUBLIC SDL3::SDL3 ct_runtime ct_input m)   # port: ct_input: osd_text.h
     target_compile_options(ct_hd2d PRIVATE ${CT_WARN} -Wno-overlength-strings)
 
     # port: the in-game settings menu (frontend/menu.h) and Dear ImGui
-    # (third_party/imgui, MIT, vendored unmodified), with its SDL2,
+    # (third_party/imgui, MIT, vendored unmodified), with its SDL3,
     # OpenGL 3 / ES 3 and SDL_Renderer backends.
     set(CT_IMGUI ${CMAKE_SOURCE_DIR}/third_party/imgui)
     add_library(ct_imgui STATIC ${CT_IMGUI}/imgui.cpp ${CT_IMGUI}/imgui_draw.cpp
         ${CT_IMGUI}/imgui_tables.cpp ${CT_IMGUI}/imgui_widgets.cpp
-        ${CT_IMGUI}/backends/imgui_impl_sdl2.cpp ${CT_IMGUI}/backends/imgui_impl_opengl3.cpp
-        ${CT_IMGUI}/backends/imgui_impl_sdlrenderer2.cpp)
+        ${CT_IMGUI}/backends/imgui_impl_sdl3.cpp ${CT_IMGUI}/backends/imgui_impl_opengl3.cpp
+        ${CT_IMGUI}/backends/imgui_impl_sdlrenderer3.cpp)
     target_include_directories(ct_imgui PUBLIC ${CT_IMGUI} ${CT_IMGUI}/backends)
     target_compile_definitions(ct_imgui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS
         IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
-    target_link_libraries(ct_imgui PUBLIC SDL2::SDL2 ${CMAKE_DL_LIBS})
+    target_link_libraries(ct_imgui PUBLIC SDL3::SDL3 ${CMAKE_DL_LIBS})
     if(CT_ANDROID)
         target_compile_definitions(ct_imgui PUBLIC IMGUI_IMPL_OPENGL_ES3)
         target_link_libraries(ct_imgui PUBLIC GLESv3)
@@ -309,9 +311,9 @@ if(SDL2_FOUND)
     target_compile_options(ct_menu PRIVATE ${CT_WARN})
 else()
     if(CT_ENGINE_ONLY)
-        message(FATAL_ERROR "CT_ENGINE_ONLY needs SDL2 for ct_sdl_engine")
+        message(FATAL_ERROR "CT_ENGINE_ONLY needs SDL3 for ct_sdl_engine")
     endif()
-    message(STATUS "SDL2 not found: frontends not built")
+    message(STATUS "SDL3 not found: frontends not built")
 endif()
 
 # ---- engine-only programs (docs/MODULES.md) ----
@@ -331,7 +333,7 @@ function(ct_engine_exe name)
 endfunction()
 if(CT_ANDROID)
     # port: the engine-only SDL frontend as libmain.so, which SDLActivity
-    # loads (it calls SDL_main: SDL.h renames main). No first run (no
+    # loads (it calls SDL_main: SDL_main.h, in main.c, renames main). No first run (no
     # Python or compiler on a phone): the app passes --rom and --module
     # (android/, ImportActivity). Every engine object is linked in and
     # exported, as for ct_sdl_engine, for the module to bind to.
@@ -342,13 +344,13 @@ if(CT_ANDROID)
     target_include_directories(main PRIVATE ${CMAKE_SOURCE_DIR}/test)
     target_link_libraries(main ct_tables_empty
         "$<LINK_LIBRARY:WHOLE_ARCHIVE,ct_sched,ct_interp,ct_runtime>" ct_input ct_hd2d
-        ct_packs ct_hdtext ct_menu SDL2::SDL2 android log)
+        ct_packs ct_hdtext ct_menu SDL3::SDL3 android log)
     target_compile_options(main PRIVATE ${CT_WARN})
     return()   # no tests, games or install() rules on Android
 endif()
 ct_engine_exe(ct_boot_engine ${CMAKE_SOURCE_DIR}/tools/ct_boot.c ${CMAKE_SOURCE_DIR}/tools/tas_resync.c)
 target_link_libraries(ct_boot_engine ct_packs)   # port: --music-pack (music.h)
-if(SDL2_FOUND)
+if(SDL3_FOUND)
     # port: without --module it runs the first-run flow (frontend/firstrun.h):
     # find the ROM, build the module with tools/build_module.py, load it.
     # Packagers point CT_ENGINE_DATA_DIR at the installed data dir
@@ -465,7 +467,7 @@ add_test(NAME decode_calls COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tes
 add_test(NAME funcs_meta COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/test/test_funcs_meta.py)
 add_test(NAME replay_gen COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/test/test_replay_gen.py)   # port: tools/replay_gen.py
 
-if(SDL2_FOUND)
+if(SDL3_FOUND)
     add_executable(test_input test/test_input.c)
     target_link_libraries(test_input ct_input)
     target_compile_options(test_input PRIVATE ${CT_WARN})
@@ -521,7 +523,7 @@ if(SDL2_FOUND)
     # touch, the tiles' effects and the sheet drawn at 1280x800 and 800x1280, on
     # SDL's dummy video driver with a software renderer; no ROM.
     add_executable(test_quickmenu test/test_quickmenu.c)
-    target_link_libraries(test_quickmenu ct_menu SDL2::SDL2)
+    target_link_libraries(test_quickmenu ct_menu SDL3::SDL3)
     target_compile_options(test_quickmenu PRIVATE ${CT_WARN})
     add_test(NAME quickmenu COMMAND test_quickmenu ${CMAKE_BINARY_DIR})
     set_tests_properties(quickmenu PROPERTIES SKIP_RETURN_CODE 77
