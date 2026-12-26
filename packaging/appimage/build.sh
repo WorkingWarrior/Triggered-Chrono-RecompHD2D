@@ -10,16 +10,15 @@
 # downloads, the AppDir and the finished CT_Recomp-x86_64.AppImage.
 #
 # The image holds the engine built with -DCT_ENGINE_ONLY=ON (no game code),
-# its data dir, SDL2, a Python (python-build-standalone) and zig, so that
+# its data dir, SDL3, a Python (python-build-standalone) and zig, so that
 # tools/build_module.py can build the game module from the user's ROM on
 # the user's machine. It never contains a module, a ROM or generated C: the
 # script checks the AppDir for them before it packs it.
 #
 # Environment:
-#   SDL2=system   (default) bundle the libSDL2 the engine links against; when
-#                 it is sdl2-compat, its libSDL3 too
-#   SDL2=build    build SDL 2.32.10 from the pinned release tarball; needs the
-#                 X11/Wayland/audio development headers for its backends
+#   SDL3=system   (default) bundle the libSDL3 the engine links against
+#   SDL3=build    build the pinned SDL 3 release (packaging/build-sdl3.sh);
+#                 needs the X11/Wayland/audio development headers
 #   CMAKE=...     cmake to use (default: cmake on PATH)
 #   JOBS=N        parallel build jobs
 #
@@ -36,7 +35,8 @@ command -v "$cmake" >/dev/null 2>&1 || {
     exit 2
 }
 jobs=${JOBS:-$(nproc)}
-sdl2=${SDL2:-system}
+sdl3=${SDL3:-system}
+case "$sdl3" in system|build) ;; *) echo "build.sh: SDL3=$sdl3: system or build" >&2; exit 2 ;; esac
 app_id=io.github.dittobyte.CtRecomp
 
 # ---- pinned downloads: URL, SHA-256 ----
@@ -48,8 +48,6 @@ TOOL_URL=https://github.com/AppImage/appimagetool/releases/download/1.9.1/appima
 TOOL_SHA=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
 RUNTIME_URL=https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
 RUNTIME_SHA=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
-SDL_URL=https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz
-SDL_SHA=5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
 
 dl="$work/downloads"
 mkdir -p "$dl"
@@ -87,18 +85,11 @@ rm -rf "$pylib/test" "$pylib/idlelib" "$pylib/tkinter" "$pylib/turtledemo" \
     "$pyroot"/bin/idle* "$pyroot"/bin/pip*
 "$pyroot/bin/python3" -c 'import tomllib, concurrent.futures'
 
-# ---- SDL2 built from source (SDL2=build) ----
+# ---- SDL 3 built from source (SDL3=build) ----
 sdl_args=
-if [ "$sdl2" = build ]; then
-    fetch SDL2.tar.gz "$SDL_URL" "$SDL_SHA"
-    rm -rf "$work/sdl2-src" "$work/sdl2-build"
-    mkdir -p "$work/sdl2-src"
-    tar -xzf "$dl/SDL2.tar.gz" -C "$work/sdl2-src" --strip-components=1
-    "$cmake" -S "$work/sdl2-src" -B "$work/sdl2-build" -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_INSTALL_PREFIX="$work/sdl2-prefix" -DSDL_STATIC=OFF -DSDL_TEST=OFF
-    "$cmake" --build "$work/sdl2-build" -j "$jobs"
-    "$cmake" --install "$work/sdl2-build"
-    sdl_args="-DCMAKE_PREFIX_PATH=$work/sdl2-prefix -DCT_SDL2_SYSTEM_LIB=OFF"
+if [ "$sdl3" = build ]; then
+    CMAKE="$cmake" JOBS="$jobs" sh "$repo/packaging/build-sdl3.sh" "$work/sdl3-prefix" "$work/sdl3"
+    sdl_args="-DCMAKE_PREFIX_PATH=$work/sdl3-prefix -DCT_SDL3_SYSTEM_LIB=OFF"
 fi
 
 # ---- the engine: CT_ENGINE_ONLY, so no game code whatever CT_ROM says ----
@@ -115,20 +106,21 @@ if nm "$engine" | grep -qE ' f_[0-9A-Fa-f]{6}'; then
     exit 1
 fi
 
-# ---- SDL2 into usr/lib ----
-if [ "$sdl2" = build ]; then
-    cp -L "$work/sdl2-prefix/lib/libSDL2-2.0.so.0" "$appdir/usr/lib/"
-else
-    lib=$(ldd "$engine" | awk '$1 == "libSDL2-2.0.so.0" { print $3 }')
-    [ -n "$lib" ] || { echo "build.sh: no libSDL2-2.0.so.0 for the engine" >&2; exit 1; }
-    cp -L "$lib" "$appdir/usr/lib/libSDL2-2.0.so.0"
-    # sdl2-compat (Fedora 42+, Arch, ...) is SDL2's API over SDL3, which it
-    # loads at run time.
-    if grep -qa 'libSDL3.so.0' "$lib"; then
-        sdl3=$(ldconfig -p | awk '$1 == "libSDL3.so.0" { print $NF; exit }')
-        [ -n "$sdl3" ] || { echo "build.sh: sdl2-compat without libSDL3.so.0" >&2; exit 1; }
-        cp -L "$sdl3" "$appdir/usr/lib/libSDL3.so.0"
-    fi
+# ---- SDL 3 into usr/lib ----
+if [ "$sdl3" = build ]; then
+    lib="$work/sdl3-prefix/lib/libSDL3.so.0"
+else   # ldd resolves the installed engine's own libSDL3.so.0
+    lib=$(ldd "$engine" | awk '$1 == "libSDL3.so.0" { print $3 }')
+fi
+[ -f "$lib" ] || { echo "build.sh: no libSDL3.so.0 for the engine" >&2; exit 1; }
+cp -L "$lib" "$appdir/usr/lib/libSDL3.so.0"
+if readelf -d "$engine" | grep -q 'NEEDED.*libSDL2'; then
+    echo "build.sh: $engine links SDL 2" >&2
+    exit 1
+fi
+if [ "$sdl3" = build ]; then
+    install -Dm644 "$work/sdl3-prefix/share/licenses/SDL3/LICENSE.txt" \
+        "$appdir/usr/share/licenses/ct-recomp/SDL3/LICENSE.txt"
 fi
 
 find "$pyroot" -name __pycache__ -prune -exec rm -rf {} +

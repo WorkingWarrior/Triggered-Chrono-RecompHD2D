@@ -33,7 +33,7 @@ Triggered Chrono explores a native PC experience for **Chrono Trigger (SNES, US 
 | :--- | :--- |
 | **Native recompilation** | 65816-to-C translation and a native runtime, with interpreter fallback |
 | **HD-2D direction** | Optional enhanced presentation and external asset-pack workflows |
-| **Modern controls** | SDL2 frontend, keyboard and gamepad support |
+| **Modern controls** | SDL 3 frontend, keyboard and gamepad support |
 | **Testing** | ROM-free engine tests, headless boot probes and comparison tooling |
 | **Portable foundations** | PC-oriented builds, handheld guidance and future platform goals |
 | **Open development** | GPL-3.0-or-later licensing and documented third-party attribution |
@@ -114,7 +114,7 @@ Updated by `tools/progress.py` with every push; details in [game/ct/PROGRESS.md]
 - `recomp/` — the translator (Python): decoder with static M/X tracking, C emitter.
 - `runtime/` — CPU, bus, cycle model, interpreter, frame scheduler; the vendored
   PPU/DMA/APU core lives in `third_party/snes/`.
-- `frontend/` — SDL2 frontend; `tools/ct_boot.c` — headless boot probe.
+- `frontend/` — SDL 3 frontend; `tools/ct_boot.c` — headless boot probe.
 - `test/` — engine tests; they run on a synthetic ROM generated at build time.
 - `game/ct/` — everything specific to Chrono Trigger: `game.toml` (ROM identity),
   `funcs.toml` / `unresolved.toml` (symbols), extern hooks, game tools, the
@@ -122,8 +122,11 @@ Updated by `tools/progress.py` with every push; details in [game/ct/PROGRESS.md]
 
 ## Build
 
-Requirements: CMake 3.20+, a C11 compiler, Python 3.11+, SDL2 (optional, for
-`ct_sdl`).
+Requirements: CMake 3.20+ (3.24+ with the SDL frontend), C11 and C++17 compilers,
+Python 3.11+, and SDL 3 (optional, for `ct_sdl`; developed with 3.4.22). SDL 3 is
+taken from the system's development package. Without one, `-DCT_SDL3_BUILD=ON`
+downloads and builds the pinned 3.4.22 release. Without SDL 3 at all, only the
+engine and its tests are built.
 
 Engine only (no ROM needed; what CI runs):
 

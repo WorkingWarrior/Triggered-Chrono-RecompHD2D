@@ -207,23 +207,21 @@ right grip and paddle2 the left one.
 Started outside Steam, the game opens the Deck's built-in controller (and a Steam
 Controller) with SDL's own drivers, so the back buttons, trackpads and gyro reach it
 directly. It sets `SDL_JOYSTICK_HIDAPI_STEAMDECK=1` and `SDL_JOYSTICK_HIDAPI_STEAM=1`
-(SDL 2 leaves the Steam Controller driver off by default). An environment variable of the
+(SDL leaves the Steam Controller driver off by default). An environment variable of the
 same name wins; `steam_hidapi=off` in `settings.ini` turns the Steam Controller driver
 off. These drivers read `/dev/hidraw*`, which needs Steam's udev rules (installed with
 Steam; on SteamOS and Bazzite already there). While the Steam client runs in the
 background, its desktop layout may also send keys for some buttons; the game ignores a key
 that arrives with a controller button.
 
-It also sets `SDL_GAMECONTROLLER_USE_BUTTON_LABELS=0`, so Nintendo pads' face buttons are
-read by position like the rest: the bottom button is SNES B.
+SDL 3 reads every pad's face buttons by position, Nintendo pads included: the bottom
+button is SNES B.
 
-**The 2026 Steam Controller.** The SDL this was built and tested against
-(sdl2-compat 2.32.74 on SDL 3.4.20, Fedora's packages) contains SDL 3's driver for it
+**The 2026 Steam Controller.** SDL 3 has a driver for it
 (`SDL_hidapi_steam_triton.c`, Valve 28de:1302/1303 and the dongles 1304/1305, enabled by
 `SDL_JOYSTICK_HIDAPI_STEAM`), with four back buttons, two trackpads and a gyro, and the
-game shows it with the Deck's glyphs. That is from SDL's source at the `release-3.4.20`
-tag, not from a real controller. An AppImage built with `SDL2=build` (SDL 2.32.10) does
-not know this controller: there it works through Steam Input's virtual pad only.
+game shows it with the Deck's glyphs. That is from SDL's source (3.4.20, and
+the pinned 3.4.22 has the driver too), not from a real controller.
 
 ### Bazzite / InputPlumber (ROG Ally, Legion Go, ... outside Steam)
 
@@ -261,17 +259,13 @@ device "ASUS ROG Ally", target `deck-uhid`):
 
 Why SDL doesn't take it:
 
-- **SDL 3.4.x** (Bazzite's sdl2-compat 2.32.74 on SDL 3.4.20; also `main` in November
-  2026): hidapi lists the uhid device (its Linux backend handles uhid nodes without a USB
+- **SDL 3.4.x** (3.4.20 on Bazzite; also `main` in November 2026): hidapi lists the uhid device (its Linux backend handles uhid nodes without a USB
   parent), and Valve's vendor ID passes the usage-page filter, but no driver claims it.
   The Deck driver accepts only what `SDL_IsJoystickSteamDeck` calls a Deck, which is
   product **1205** alone (`controller_list.h`); the Steam Controller driver only the
   Steam Controller IDs. 12fd is in neither list, so there are 0 joysticks, with or without
   `SDL_JOYSTICK_HIDAPI_STEAMDECK=1` / `SDL_JOYSTICK_HIDAPI_STEAM=1`.
-- **SDL 2.32.10** (the AppImage's `SDL2=build`): the same product check, and before that
-  its hidapi enumeration drops every hidraw device without a USB parent, so a uhid device
-  is never listed. Patching the product list alone would not be enough, which is why the
-  AppImage's SDL is left as it is.
+  The pinned 3.4.22 has the same product list.
 
 **What the game does.** `frontend/hid_deck.c` (Linux) looks in `/sys/class/hidraw` for a
 device with Valve's vendor ID, a vendor-defined report descriptor, and Deck state reports
@@ -316,12 +310,7 @@ itself (`--rumble-test 180 --log-rumble`) logs
 `ct_sdl: hid_deck: rumble: the device took the rumble command (0 ms)`. Whether the motors
 spin is for a person holding it to say: run the controller test below, whose last step
 asks. Under Steam Input the game sees Steam's virtual pad instead and rumbles through
-`SDL_GameControllerRumble`, which Steam passes on to the same motors.
-
-A note on the libraries: Bazzite's libSDL2 is sdl2-compat over SDL 3, which hands a
-virtual controller's rumble callback to SDL 3 unchanged, where its `int` is read as a
-`bool` (1 success, 0 failure, the reverse of SDL 2). The game asks which convention it runs
-under when it attaches the device, so SDL's own stop at the end of a rumble arrives.
+`SDL_RumbleGamepad`, which Steam passes on to the same motors.
 
 InputPlumber makes the device anew when Steam starts or stops and around suspend; the game
 drops the old one when reads fail and looks again every 2 seconds. `settings.ini`
@@ -576,7 +565,7 @@ time) haven't been run on a Deck at all. Reports are welcome.
 
 The back buttons, glyphs and gyro were tested with SDL virtual controllers
 (`test_actions`: a virtual Deck 28de:1205 with paddles 1-4, a Steam Controller, Xbox,
-DualSense and Switch Pro pads) against sdl2-compat 2.32.74 / SDL 3.4.20, and the message
+DualSense and Switch Pro pads) against SDL 3.4.20 (through sdl2-compat, before the move to SDL 3), and the message
 pictures in headless HD-2D and plain renders. Not tried on real hardware: SDL's
 Deck and Steam Controller drivers in Desktop Mode, the 2026 Steam Controller, a real gyro,
 and the Steam Input template.

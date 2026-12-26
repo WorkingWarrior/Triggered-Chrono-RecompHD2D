@@ -8,7 +8,7 @@
 #
 #   packaging/appimage/build-container.sh [WORKDIR]
 #
-# Runs packaging/appimage/build.sh (SDL2=build) in ubuntu:22.04 (glibc 2.35)
+# Runs packaging/appimage/build.sh (SDL3=build) in ubuntu:22.04 (glibc 2.35)
 # with podman or docker. The checkout is mounted read-only; WORKDIR (default
 # build-appimage-ubuntu2204/ in the checkout, git-ignored) holds everything
 # that is written. Environment: IMAGE (default docker.io/library/ubuntu:22.04),
@@ -28,14 +28,14 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends ca-certificates curl xz-utils \
     build-essential ninja-build pkg-config python3-pip file \
-    libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxss-dev \
+    libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxtst-dev \
     libxfixes-dev libxkbcommon-dev libwayland-dev wayland-protocols \
     libdecor-0-dev libegl-dev libgl-dev libgles-dev libdrm-dev libgbm-dev \
     libpulse-dev libasound2-dev libudev-dev libpipewire-0.3-dev libdbus-1-dev \
     >/dev/null
 pip install -q cmake
 cd /src
-CMAKE=cmake SDL2=build sh packaging/appimage/build.sh /work
+CMAKE=cmake SDL3=build sh packaging/appimage/build.sh /work
 ldd --version | head -1
 '
 echo "build-container.sh: $work/CT_Recomp-x86_64.AppImage"

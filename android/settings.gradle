@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Android app for the engine (docs/ANDROID-BUILD.md). Layout after SDL
-// 2.32.10's android-project; SDL's Java sources come from its release
+// 3.4.22's android-project; SDL's Java sources come from its release
 // tarball (app/build.gradle, fetchSdl), not from this tree.
 pluginManagement {
     repositories {

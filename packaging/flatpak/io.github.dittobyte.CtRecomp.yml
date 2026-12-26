@@ -34,25 +34,25 @@ finish-args:
   - --system-talk-name=org.freedesktop.login1
 
 modules:
-  - name: SDL2
+  - name: SDL3
     buildsystem: cmake-ninja
     # SDL refuses an in-tree build
     builddir: true
     config-opts:
       - -DCMAKE_BUILD_TYPE=Release
       - -DSDL_STATIC=OFF
-      - -DSDL_TEST=OFF
+      - -DSDL_TESTS=OFF
+      - -DSDL_TEST_LIBRARY=OFF
     cleanup:
-      - /bin
       - /include
       - /lib/cmake
       - /lib/pkgconfig
-      - /share/aclocal
+      - /share/man
       - '*.a'
     sources:
       - type: archive
-        url: https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz
-        sha256: 5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
+        url: https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz
+        sha256: 60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427
 
   # zig (MIT), run as `zig cc` by /app/libexec/ct-recomp/zig-cc to compile
   # the game module on the user's machine.
@@ -79,8 +79,8 @@ modules:
     config-opts:
       - -DCMAKE_BUILD_TYPE=Release
       - -DCT_ENGINE_ONLY=ON
-      # SDL2 from the module above; never the header download
-      - -DCT_SDL2_SYSTEM_LIB=OFF
+      # SDL 3 from the module above; never the header download
+      - -DCT_SDL3_SYSTEM_LIB=OFF
       # the default --data-dir: the installed one, not the build's /run/build
       - -DCT_ENGINE_DATA_DIR=/app/share/ct-recomp
     post-install:
@@ -97,6 +97,6 @@ modules:
       # committed files only, from the checkout's HEAD. A dir source, as
       # flatpak-builder caches a local archive by its path alone and would
       # reuse a stale build after a new commit; this module is rebuilt on
-      # every run instead (SDL2 and zig stay cached).
+      # every run instead (SDL3 and zig stay cached).
       - type: dir
         path: ../../build-flatpak-src/ct-recomp

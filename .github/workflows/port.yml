@@ -25,13 +25,10 @@ env:
 jobs:
   build:
     name: engine-only build and tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install SDL2
-        # libsdl2-dev ships SDL2Config.cmake, so find_package(SDL2 CONFIG)
-        # finds it and the tarball-headers fallback is not used.
-        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev
+      - uses: ./.github/actions/sdl3
       - name: Configure
         run: env -u CT_ROM cmake -S . -B build -DCT_ENGINE_ONLY=ON -DCMAKE_BUILD_TYPE="$BUILD_TYPE"
       - name: Build
@@ -65,11 +62,10 @@ jobs:
 
   dist-check:
     name: install and package check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install SDL2
-        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev
+      - uses: ./.github/actions/sdl3
       - name: Configure
         run: |
           env -u CT_ROM cmake -S . -B build -DCT_ENGINE_ONLY=ON -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
@@ -96,14 +92,14 @@ jobs:
     name: AppImage (tags only, not yet tested in CI)
     if: startsWith(github.ref, 'refs/tags/')
     needs: [build, lint, dist-check]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
-      - name: Install build dependencies
-        # libsdl2-dev: the engine links the system SDL2 and build.sh bundles
-        # it (SDL2=system); squashfs-tools: check_dist looks inside the image.
-        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev squashfs-tools
+      # The engine links this SDL 3 and build.sh bundles it (SDL3=system).
+      - uses: ./.github/actions/sdl3
+      - name: Install squashfs-tools (check_dist looks inside the image)
+        run: sudo apt-get install -y squashfs-tools
       - name: Build the AppImage
         run: env -u CT_ROM packaging/appimage/build.sh "$PWD/build-appimage"
       - name: check_dist (no ROM; the ROM-window check is skipped)

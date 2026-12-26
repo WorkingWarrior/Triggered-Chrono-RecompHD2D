@@ -1,0 +1,46 @@
+# SPDX-FileCopyrightText: 2026 jerbanpls
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The pinned SDL 3 (CMakeLists.txt, packaging/build-sdl3.sh) for a job on
+# ubuntu-24.04, which has no libsdl3-dev package: built from source once,
+# then cached. Later steps find it through CMAKE_PREFIX_PATH.
+name: SDL 3
+description: Build (or restore) the pinned SDL 3 and point CMake at it
+runs:
+  using: composite
+  steps:
+    - name: CMake is new enough
+      shell: bash
+      run: |
+        # 3.24: $<LINK_LIBRARY:WHOLE_ARCHIVE,...> in CMakeLists.txt
+        cmake --version | head -1
+        printf '%s\n' 3.24 "$(cmake --version | sed -n 's/^cmake version //p')" | sort -VC
+    - name: Development packages
+      # What SDL's configure asks for (it fails without the X11 and Wayland
+      # ones), and OpenGL for the frontend.
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends pkg-config \
+          libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxss-dev \
+          libxfixes-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols \
+          libdecor-0-dev libegl-dev libgl-dev libgles-dev libdrm-dev libgbm-dev \
+          libpulse-dev libasound2-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev
+    - name: Cached SDL 3
+      id: cache
+      uses: actions/cache@v4
+      with:
+        path: ~/sdl3
+        key: sdl3-${{ runner.os }}-24.04-${{ runner.arch }}-${{ hashFiles('CMakeLists.txt', 'packaging/build-sdl3.sh', '.github/actions/sdl3/action.yml') }}
+    - name: Build SDL 3
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: packaging/build-sdl3.sh "$HOME/sdl3"
+    - name: Use it
+      shell: bash
+      run: |
+        test -e "$HOME/sdl3/lib/libSDL3.so.0"
+        {
+          echo "CMAKE_PREFIX_PATH=$HOME/sdl3"
+          echo "LD_LIBRARY_PATH=$HOME/sdl3/lib"
+        } >> "$GITHUB_ENV"

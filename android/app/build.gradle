@@ -1,21 +1,21 @@
 // SPDX-FileCopyrightText: 2026 jerbanpls
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The app: SDL's Java glue (from the SDL 2.32.10 release tarball), our two
-// activities, and libmain.so + libSDL2.so built by the repository's root
+// The app: SDL's Java glue (from the SDL 3.4.22 release tarball), our two
+// activities, and libmain.so + libSDL3.so built by the repository's root
 // CMakeLists.txt with CT_ANDROID=ON (engine and frontend only: no game
 // code). See docs/ANDROID-BUILD.md.
 plugins {
     id 'com.android.application'
 }
 
-// ---- SDL 2.32.10, from the official release tarball, SHA-256 pinned ----
-def sdlVersion = '2.32.10'
-def sdlUrl = "https://github.com/libsdl-org/SDL/releases/download/release-${sdlVersion}/SDL2-${sdlVersion}.tar.gz"
-def sdlSha256 = '5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165'
+// ---- SDL 3.4.22, from the official release tarball, SHA-256 pinned ----
+def sdlVersion = '3.4.22'
+def sdlUrl = "https://github.com/libsdl-org/SDL/releases/download/release-${sdlVersion}/SDL3-${sdlVersion}.tar.gz"
+def sdlSha256 = '60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427'
 def sdlDir = new File(projectDir, 'build/sdl')
-def sdlTar = new File(sdlDir, "SDL2-${sdlVersion}.tar.gz")
-def sdlSrc = new File(sdlDir, "SDL2-${sdlVersion}")
+def sdlTar = new File(sdlDir, "SDL3-${sdlVersion}.tar.gz")
+def sdlSrc = new File(sdlDir, "SDL3-${sdlVersion}")
 def sdlJava = new File(sdlSrc, 'android-project/app/src/main/java')
 
 def sha256 = { File f ->
@@ -66,10 +66,10 @@ android {
         externalNativeBuild {
             cmake {
                 arguments '-DCT_ENGINE_ONLY=ON', '-DCT_ANDROID=ON',
-                          "-DCT_SDL2_SOURCE_DIR=${sdlSrc}",
+                          "-DCT_SDL3_SOURCE_DIR=${sdlSrc}",
                           '-DANDROID_STL=c++_static'
                 abiFilters 'arm64-v8a'
-                targets 'main', 'SDL2'
+                targets 'main', 'SDL3-shared'   // SDL's CMake target for libSDL3.so
             }
         }
     }

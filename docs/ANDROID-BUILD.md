@@ -117,7 +117,7 @@ android/
   app/src/main/AndroidManifest.xml
   app/src/main/java/io/github/dittobyte/ctrecomp/
       ImportActivity.java           launcher: import the ROM and the module
-      GameActivity.java             SDLActivity: libSDL2.so + libmain.so
+      GameActivity.java             SDLActivity: libSDL3.so + libmain.so
   app/src/main/res/values/strings.xml
 ```
 
@@ -128,7 +128,7 @@ android/
   CMake 3.24 or later for `$<LINK_LIBRARY:WHOLE_ARCHIVE>`, so the SDK's default
   3.22.1 isn't enough. If a different 3.24+ CMake is installed, change
   `externalNativeBuild.cmake.version`.
-- The layout follows SDL 2.32.10's `android-project`. No Gradle wrapper is
+- The layout follows SDL 3.4.22's `android-project`. No Gradle wrapper is
   committed: build with Android Studio, or run `gradle wrapper
   --gradle-version 8.11.1` once in `android/`.
 
@@ -142,19 +142,19 @@ SDL's Java sources (`org.libsdl.app.*`) aren't copied into this repository. The
 `fetchSdl` task in `app/build.gradle` handles them:
 
 1. It downloads
-   `https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz`
+   `https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz`
    into `android/app/build/sdl/`.
 2. It checks the file's SHA-256 against
-   `5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165`, and fails
+   `60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427`, and fails
    the build if it doesn't match.
 3. It unpacks the tarball there.
 
-The app then compiles `SDL2-2.32.10/android-project/app/src/main/java`
+The app then compiles `SDL3-3.4.22/android-project/app/src/main/java`
 alongside its own sources. `preBuild` and the CMake tasks depend on
 `fetchSdl`. Everything under `app/build/` is git-ignored.
 
-The same unpacked source is passed to CMake as `CT_SDL2_SOURCE_DIR`, and CMake
-builds `libSDL2.so` from it. If that directory doesn't exist yet (for
+The same unpacked source is passed to CMake as `CT_SDL3_SOURCE_DIR`, and CMake
+builds `libSDL3.so` from it. If that directory doesn't exist yet (for
 example, when an IDE sync configures CMake before any Gradle task runs),
 the root CMakeLists.txt fetches the same tarball itself with `FetchContent`,
 using the same URL and hash.
@@ -162,8 +162,8 @@ using the same URL and hash.
 ### Native code: `-DCT_ANDROID=ON`
 
 `externalNativeBuild` points at the repository's root `CMakeLists.txt` with
-`-DCT_ENGINE_ONLY=ON -DCT_ANDROID=ON` and builds the `main` and `SDL2` targets.
-With `CT_ANDROID` set:
+`-DCT_ENGINE_ONLY=ON -DCT_ANDROID=ON` and builds the `main` and `SDL3-shared`
+targets. With `CT_ANDROID` set:
 
 - `CT_ENGINE_ONLY` is forced on. No game directory is added, no code is
   generated, and `ct_game.so`, `ct_sdl` and `ct_boot` aren't built.
@@ -171,13 +171,13 @@ With `CT_ANDROID` set:
   are embedded by `tools/embed_text.cmake`, whose output is identical to
   `tools/embed_text.py`'s apart from the first comment line (checked with
   `diff`).
-- SDL2 is built from source as a shared library (`SDL_SHARED=ON`,
-  `SDL_STATIC=OFF`, `SDL_TEST=OFF`, `SDL2_DISABLE_INSTALL=ON`).
+- SDL 3 is built from source as a shared library (`SDL_SHARED=ON`,
+  `SDL_STATIC=OFF`, `SDL_TESTS=OFF`, `SDL_INSTALL=OFF`).
 - `ct_sdl_engine`'s code becomes a **shared library named `main`**
   (`libmain.so`), with the same contents: `frontend/main.c`, the runtime,
   scheduler and interpreter linked whole, the empty function tables, the input
-  and touch code, and the HD-2D renderer. SDL.h renames `main` to `SDL_main`,
-  and `SDLActivity` calls that.
+  and touch code, and the HD-2D renderer. `SDL_main.h` renames `main` to
+  `SDL_main`, and `SDLActivity` calls that.
 - The first-run flow (`firstrun.c`) isn't compiled: there's no Python or C
   compiler on a phone to build a module with. The app passes `--rom` and
   `--module` instead.
@@ -213,8 +213,8 @@ game code and no ROM data. That's the same guarantee as the desktop packages
 - A host configure with `-DCT_ANDROID=ON` succeeds, using the host
   compiler with no NDK and with `CT_ROM` unset. Its cache has no Python3
   entry, so Python was never looked up.
-  - It builds SDL2 from the 2.32.10 source.
-  - It creates the `main` and `SDL2` targets, with no `ct_boot_engine`, no
+  - It builds SDL 3 from the 3.4.22 source.
+  - It creates the `main` and `SDL3-shared` targets, with no `ct_boot_engine`, no
     test targets and no game targets. `CT_ENGINE_ONLY` ends up ON.
   - `ct_hd2d`, `ct_input` and `main.c` compile, and the CMake script embeds
     the shaders.

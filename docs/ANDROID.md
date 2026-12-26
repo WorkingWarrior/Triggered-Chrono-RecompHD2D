@@ -88,7 +88,7 @@ from `CT_ZIG`:
 ```sh
 CT_ROM=/path/to/rom.sfc cmake -B build-arm64 \
     -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-aarch64-zig.cmake \
-    -DCT_ZIG=/path/to/zig -DCT_SDL2_SYSTEM_LIB=OFF
+    -DCT_ZIG=/path/to/zig -DCT_SDL3_SYSTEM_LIB=OFF
 cmake --build build-arm64 -j
 cd build-arm64 && ctest -LE rom    # under qemu-aarch64-static
 ```
@@ -101,8 +101,8 @@ cd build-arm64 && ctest -LE rom    # under qemu-aarch64-static
 - Tests run under `CMAKE_CROSSCOMPILING_EMULATOR`: `qemu-aarch64-static`,
   or `CT_QEMU`. When `CT_QEMU_SYSROOT` is set, the emulator is called with
   `-L` pointing at it.
-- Without `-DCT_SDL2_SYSTEM_LIB=OFF`, the build picks up the host's x86_64
-  libSDL2. The frontends are not built for arm64 Linux.
+- Without `-DCT_SDL3_SYSTEM_LIB=OFF`, the build picks up the host's x86_64
+  libSDL3. The frontends are not built for arm64 Linux.
 - Code generation (`recomp/emit.py`, the overlay images) runs on the host
   as usual.
 
@@ -154,7 +154,7 @@ from the same commit.
   NDK r27c (clang 18):
   `-DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26
-  -DCT_SDL2_SYSTEM_LIB=OFF`. The probe turns `CT_COMPAT_UCONTEXT` on
+  -DCT_SDL3_SYSTEM_LIB=OFF`. The probe turns `CT_COMPAT_UCONTEXT` on
   (bionic has no `makecontext`). The outputs are `ct_boot_engine` and every
   engine test, as Android PIEs that use `/system/bin/linker64`. Those can't
   run on the test host, which has no `linker64`.
@@ -195,10 +195,10 @@ from the same commit.
    -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24` (or later).
    This builds and links already (see above); `CT_COMPAT_UCONTEXT`
    and the `_setjmp` path are selected automatically.
-2. **SDL2's `android-project` and Gradle.** SDL's Java activity loads
+2. **SDL 3's `android-project` and Gradle.** SDL's Java activity loads
    `libmain.so` and calls `SDL_main`. Build `frontend/main.c` (with the
    HD-2D renderer, GLES 3.0) as a shared library `main` linked against
-   SDL2, built from source with the NDK. Drop it into
+   SDL 3, built from source with the NDK. Drop it into
    `app/src/main/jniLibs/arm64-v8a` or use `externalNativeBuild` with
    this CMake project. Assets: the shaders are already embedded.
 3. **The game module.** The APK must not contain anything generated from
@@ -216,4 +216,4 @@ from the same commit.
 5. **Touch overlay.** On-screen controls mapped to the SNES pad, handled by
    another branch.
 6. **Audio and lifecycle.** SDL's audio on AAudio/OpenSL, pausing the
-   scheduler on `SDL_APP_WILLENTERBACKGROUND`, and save data in app storage.
+   scheduler on `SDL_EVENT_WILL_ENTER_BACKGROUND`, and save data in app storage.

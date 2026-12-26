@@ -17,8 +17,7 @@ jobs:
         cc: [gcc, clang]
     steps:
       - uses: actions/checkout@v7
-      - name: Install SDL2
-        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev
+      - uses: ./.github/actions/sdl3
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=${{ matrix.cc }}
       - name: Build

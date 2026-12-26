@@ -7,13 +7,13 @@ import java.io.File;
 import org.libsdl.app.SDLActivity;
 
 /**
- * SDL's activity (from the SDL 2.32.10 tarball) running libmain.so, the
+ * SDL's activity (from the SDL 3.4.22 tarball) running libmain.so, the
  * engine and frontend, on the ROM and module ImportActivity copied in.
  */
 public class GameActivity extends SDLActivity {
     @Override
     protected String[] getLibraries() {
-        return new String[] {"SDL2", "main"};
+        return new String[] {"SDL3", "main"};
     }
 
     @Override

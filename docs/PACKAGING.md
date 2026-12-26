@@ -64,7 +64,7 @@ DESTDIR=$PWD/stage cmake --install build-engine
   generated and neither `ct_game.so` nor the static `ct_sdl` or `ct_boot` is built.
 - It builds the engine-only programs `ct_sdl_engine` and `ct_boot_engine`. These now
   live in the top-level CMakeLists.txt, and game builds use them too.
-- It fails at configure time if SDL2 is missing, rather than quietly building no
+- It fails at configure time if SDL 3 is missing, rather than quietly building no
   frontend.
 
 The `install()` rules name their files one by one: `ct_sdl_engine`, the launcher and
@@ -137,11 +137,11 @@ To make a single-file bundle: `flatpak build-bundle build-flatpak-repo
 CtRecomp.flatpak io.github.dittobyte.CtRecomp`.
 
 The manifest has three modules:
-- SDL2 2.32.10, built from the release tarball (pinned by SHA-256) out of tree, with
-  the Wayland (libdecor), X11, KMSDRM, PipeWire, PulseAudio, ALSA, udev and HIDAPI
-  backends from the SDK. The runtime also ships sdl2-compat, but `/app/lib` comes first.
+- SDL 3.4.22, built from the release tarball (pinned by SHA-256) out of tree, with
+  the backends the SDK has headers for. SDL 3's configure fails when an X11 or Wayland
+  part is missing. The runtime may ship its own SDL 3, but `/app/lib` comes first.
 - zig, installed in `/app/lib/zig` and trimmed to x86_64 Linux.
-- The engine, built with `CT_ENGINE_ONLY=ON`, `CT_SDL2_SYSTEM_LIB=OFF` and
+- The engine, built with `CT_ENGINE_ONLY=ON`, `CT_SDL3_SYSTEM_LIB=OFF` and
   `CT_ENGINE_DATA_DIR=/app/share/ct-recomp`.
 
 The engine's source is `git archive HEAD`, which `build.sh` unpacks into
@@ -151,7 +151,7 @@ warns if there are any). Commit before you build. A `git` source can't do this. 
 mirrors the whole repository and checks out a named branch (`master` by default), not
 the checkout's HEAD, so it failed in a worktree. A local `archive` source can't either,
 since flatpak-builder caches it by its path and reuses a stale engine after a new
-commit. The `dir` source makes the engine module rebuild on every run. SDL2 and zig
+commit. The `dir` source makes the engine module rebuild on every run. SDL 3 and zig
 stay cached.
 
 The engine module's `post-install` step fails the build if `nm` finds a generated
@@ -166,6 +166,9 @@ stored anywhere else needs `flatpak override --user --filesystem=<dir>:ro
 io.github.dittobyte.CtRecomp`, or `--filesystem=<dir>:ro` on a single `flatpak run`.
 
 ### Test results
+
+These are from the SDL 2 build. The SDL 3 manifest has not been built with
+flatpak-builder yet ([sdl3/E6-STATUS.md](sdl3/E6-STATUS.md)).
 
 Tested on 2026-11-13 on Bazzite (Fedora 45 base, kernel 7.3.3), Ryzen Z1 Extreme, with
 the Platform and Sdk 25.08 and the `org.flatpak.Builder` app. This was a user install
@@ -243,29 +246,29 @@ The script:
 1. Downloads zig, python-build-standalone, appimagetool 1.9.1 and the type2 runtime
    (release 20251108), and checks each against its pinned SHA-256.
 2. Builds the engine with `CT_ENGINE_ONLY=ON` and an `$ORIGIN/../lib` rpath.
-3. Installs it into `AppDir/usr`, and adds SDL2, Python and zig.
+3. Installs it into `AppDir/usr`, and adds SDL 3, Python and zig.
 4. Checks the engine for generated symbols and the AppDir for modules, ROM images and
    generated tables.
 5. Packs `CT_Recomp-x86_64.AppImage` with the pinned runtime, which avoids
    appimagetool's own download.
 
-SDL2 comes from one of two places:
-- `SDL2=system` (the default) copies the `libSDL2-2.0.so.0` the engine links against.
-  When that library is sdl2-compat, as on Fedora 42 and later, it copies the
-  `libSDL3.so.0` it loads as well.
-- `SDL2=build` builds 2.32.10 from the pinned tarball. This needs the X11, Wayland and
-  audio development headers, or SDL ends up without those backends.
+SDL 3 comes from one of two places:
+- `SDL3=system` (the default) copies the `libSDL3.so.0` the engine links against.
+- `SDL3=build` builds the pinned 3.4.22 with `packaging/build-sdl3.sh`. This needs the
+  X11, Wayland and audio development headers. Configure fails without the X11 and
+  Wayland ones; without the audio ones, SDL ends up without those backends.
 
-The engine and SDL link against the build host's glibc. An image built on Fedora 45
-(`SDL2=system`) needs glibc 2.43: `ct_sdl_engine` imports `atan2f@GLIBC_2.43`, and its
-bundled `libSDL2` wants `GLIBC_ABI_DT_RELR`, so it failed on Ubuntu 22.04 with
+The script stops if the engine links SDL 2.
+
+The engine and SDL link against the build host's glibc. With SDL 2, an image built on
+Fedora 45 from the system's library needed glibc 2.43 and failed on Ubuntu 22.04 with
 "version `GLIBC_2.43' not found". For an image that runs on older systems, use
 
 ```
 packaging/appimage/build-container.sh [WORKDIR]    # default: build-appimage-ubuntu2204/
 ```
 
-It runs `build.sh` with `SDL2=build` in `docker.io/library/ubuntu:22.04` (podman or
+It runs `build.sh` with `SDL3=build` in `docker.io/library/ubuntu:22.04` (podman or
 docker; `IMAGE=` and `ENGINE=` override), with the checkout mounted read-only. The
 result needs **glibc 2.35**: the engine's highest versioned symbol is `GLIBC_2.35` (and
 SDL's 2.34), and the bundled Python and zig need only 2.17. CMake 3.24+ comes from
@@ -279,7 +282,8 @@ anything is downloaded.
 
 ### Test results
 
-These were run on 2026-11-13 on the ROG Ally (Bazzite, Fedora 45 base), building the
+These are from the SDL 2 build; for SDL 3 see
+[sdl3/E6-STATUS.md](sdl3/E6-STATUS.md). They were run on 2026-11-13 on the ROG Ally (Bazzite, Fedora 45 base), building the
 `hd2d` branch with the first-run, saves, touch and arm64 work merged:
 
 | Check | Result |
@@ -293,7 +297,7 @@ These were run on 2026-11-13 on the ROG Ally (Bazzite, Fedora 45 base), building
 
 ### Other distributions
 
-The container-built image (86 MB, `check_dist.py --rom --allow`: 8,057 files, 0 problems) was
+The container-built SDL 2 image (86 MB, `check_dist.py --rom --allow`: 8,057 files, 0 problems) was
 run headless in podman containers on 2026-11-13: `SDL_VIDEODRIVER=offscreen`,
 `SDL_AUDIODRIVER=dummy`, `--appimage-extract-and-run` (no FUSE in containers), the ROM
 bind-mounted read-only, an empty data dir, `--rom ROM --hd2d --frames 300`. Each run
