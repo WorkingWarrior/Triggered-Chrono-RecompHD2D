@@ -3,7 +3,7 @@
  *
  * The SDL_GPU backend (hd2d_gpu.h). Each frame is laid out for the size its
  * swapchain texture has (SDL remakes the swapchain when the window is
- * resized); only the bloom targets are remade here, for the picture's size. */
+ * resized); only the depth-of-field and bloom targets are remade here, for the picture's size. */
 #include "hd2d_gpu.h"
 
 #include <stdio.h>
@@ -44,20 +44,34 @@ typedef struct {
 } bright_params;
 
 typedef struct {
+    float focus[4], dof[4];
+    float size[2], pic[2];
+} coc_params;
+
+typedef struct {
+    float focus[4], dof[4];
+    float dir[2], radius, pad;
+} dofblur_params;
+
+typedef struct {
     float rect[4], osd_rect[4];
     float exposure, saturation, contrast, vignette;
     float grain, split, time, osd_alpha;
     Sint32 effects, debug;
     float bloom, pad;
+    float focus[4], dof[4];
 } present_params;
 
 static struct {
     SDL_GPUDevice *dev;
     SDL_Window *win;   /* claimed */
-    SDL_GPUGraphicsPipeline *p_emit, *p_gauss, *p_layers, *p_bright, *p_window, *p_shot;
-    SDL_GPUTexture *t_color, *t_layer, *t_lit, *t_mat, *t_osd;
+    SDL_GPUGraphicsPipeline *p_emit, *p_gauss, *p_layers, *p_coc, *p_dofblur, *p_bright;
+    SDL_GPUGraphicsPipeline *p_window, *p_shot;
+    SDL_GPUTexture *t_color, *t_layer, *t_behind, *t_blayer, *t_lit, *t_mat, *t_back, *t_osd;
     SDL_GPUTexture *t_emit[2];   /* the light map, and its blur's scratch */
-    /* Bloom: a quarter and an eighth of the picture's size, each with a scratch. */
+    /* Depth of field, half the picture's size: the background and foreground
+       planes; bloom, a quarter and an eighth. Each with its blur's scratch. */
+    SDL_GPUTexture *t_half[2], *t_fgh[2];
     SDL_GPUTexture *t_quarter[2], *t_eighth[2];
     int pic_w, pic_h;   /* the picture they are for */
     SDL_GPUSampler *nearest, *linear;
@@ -104,7 +118,9 @@ static SDL_GPUShader *make_shader(const uint32_t *code, size_t size, SDL_GPUShad
 static SDL_GPUGraphicsPipeline *make_pipeline(SDL_GPUShader *vs, SDL_GPUShader *fs,
                                               const SDL_GPUTextureFormat *fmt, Uint32 n)
 {
-    SDL_GPUColorTargetDescription ct[2] = {{.format = fmt[0]}, {.format = fmt[n - 1]}};
+    SDL_GPUColorTargetDescription ct[3] = {0};
+    for (Uint32 k = 0; k < n; k++)
+        ct[k].format = fmt[k];
     SDL_GPUGraphicsPipelineCreateInfo ci = {
         .vertex_shader = vs, .fragment_shader = fs,
         .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
@@ -127,28 +143,35 @@ static int make_pipelines(void)
     SDL_GPUShader *vs = make_shader(spv_fullscreen_vert, sizeof spv_fullscreen_vert,
                                     SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
     SDL_GPUShader *layers = make_shader(spv_layers_frag, sizeof spv_layers_frag,
-                                        SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1);
+                                        SDL_GPU_SHADERSTAGE_FRAGMENT, 5, 1);
     SDL_GPUShader *emit = make_shader(spv_emit_frag, sizeof spv_emit_frag,
                                       SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
     SDL_GPUShader *gauss = make_shader(spv_gauss_frag, sizeof spv_gauss_frag,
                                        SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
     SDL_GPUShader *present = make_shader(spv_present_frag, sizeof spv_present_frag,
-                                         SDL_GPU_SHADERSTAGE_FRAGMENT, 6, 1);
+                                         SDL_GPU_SHADERSTAGE_FRAGMENT, 9, 1);
+    SDL_GPUShader *coc = make_shader(spv_coc_frag, sizeof spv_coc_frag,
+                                     SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1);
+    SDL_GPUShader *dofblur = make_shader(spv_dofblur_frag, sizeof spv_dofblur_frag,
+                                         SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
     SDL_GPUShader *bright = make_shader(spv_bright_frag, sizeof spv_bright_frag,
                                         SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
-    const SDL_GPUTextureFormat gbuf[2] = {LIT_FORMAT, MAT_FORMAT}, shot = SHOT_FORMAT;
+    const SDL_GPUTextureFormat gbuf[3] = {LIT_FORMAT, MAT_FORMAT, LIT_FORMAT},
+                               planes[2] = {LIT_FORMAT, LIT_FORMAT}, shot = SHOT_FORMAT;
     const SDL_GPUTextureFormat swap = SDL_GetGPUSwapchainTextureFormat(g.dev, g.win);
-    if (vs && emit && gauss && layers && bright && present) {
+    if (vs && emit && gauss && layers && coc && dofblur && bright && present) {
         g.p_emit = make_pipeline(vs, emit, gbuf, 1);
         g.p_gauss = g.p_emit ? make_pipeline(vs, gauss, gbuf, 1) : NULL;
-        g.p_layers = !g.p_gauss ? NULL : make_pipeline(vs, layers, gbuf, 2);
-        g.p_bright = g.p_layers ? make_pipeline(vs, bright, gbuf, 1) : NULL;
+        g.p_layers = !g.p_gauss ? NULL : make_pipeline(vs, layers, gbuf, 3);
+        g.p_coc = g.p_layers ? make_pipeline(vs, coc, planes, 2) : NULL;
+        g.p_dofblur = g.p_coc ? make_pipeline(vs, dofblur, planes, 2) : NULL;
+        g.p_bright = g.p_dofblur ? make_pipeline(vs, bright, gbuf, 1) : NULL;
         g.p_window = g.p_bright ? make_pipeline(vs, present, &swap, 1) : NULL;
         g.p_shot = g.p_window ? make_pipeline(vs, present, &shot, 1) : NULL;
     }
     /* The pipelines keep what they need. (Releasing NULL would replace the
        error the caller reports.) */
-    SDL_GPUShader *made[] = {vs, emit, gauss, layers, bright, present};
+    SDL_GPUShader *made[] = {vs, emit, gauss, layers, coc, dofblur, bright, present};
     for (size_t k = 0; k < sizeof made / sizeof *made; k++)
         if (made[k])
             SDL_ReleaseGPUShader(g.dev, made[k]);
@@ -188,9 +211,12 @@ int hd2d_gpu_init(SDL_Window *win)
     const SDL_GPUTextureUsageFlags in = SDL_GPU_TEXTUREUSAGE_SAMPLER,
                                    target = in | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
     SDL_GPUTransferBufferCreateInfo tb = {.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
-                                          .size = FRAME_BYTES + LAYER_BYTES};
+                                          .size = 2 * (FRAME_BYTES + LAYER_BYTES)};
     if (!(g.t_color = make_tex(SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, in, SCHED_WIDTH, SCHED_HEIGHT)) ||
         !(g.t_layer = make_tex(SDL_GPU_TEXTUREFORMAT_R8_UNORM, in, SCHED_WIDTH, SCHED_HEIGHT)) ||
+        !(g.t_behind = make_tex(SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, in, SCHED_WIDTH, SCHED_HEIGHT)) ||
+        !(g.t_blayer = make_tex(SDL_GPU_TEXTUREFORMAT_R8_UNORM, in, SCHED_WIDTH, SCHED_HEIGHT)) ||
+        !(g.t_back = make_tex(LIT_FORMAT, target, SCHED_WIDTH, SCHED_HEIGHT)) ||
         !(g.t_lit = make_tex(LIT_FORMAT, target, SCHED_WIDTH, SCHED_HEIGHT)) ||
         !(g.t_mat = make_tex(MAT_FORMAT, target, SCHED_WIDTH, SCHED_HEIGHT)) ||
         !(g.t_emit[0] = make_tex(LIT_FORMAT, target, EMIT_W, EMIT_H)) ||
@@ -207,12 +233,15 @@ bad:
     return -1;
 }
 
-static void bloom_free(void)
+static void targets_free(void)
 {
-    SDL_GPUTexture *t[] = {g.t_quarter[0], g.t_quarter[1], g.t_eighth[0], g.t_eighth[1]};
+    SDL_GPUTexture *t[] = {g.t_half[0], g.t_half[1], g.t_fgh[0], g.t_fgh[1],
+                           g.t_quarter[0], g.t_quarter[1], g.t_eighth[0], g.t_eighth[1]};
     for (size_t k = 0; k < sizeof t / sizeof *t; k++)
         if (t[k])
             SDL_ReleaseGPUTexture(g.dev, t[k]);
+    memset(g.t_half, 0, sizeof g.t_half);
+    memset(g.t_fgh, 0, sizeof g.t_fgh);
     memset(g.t_quarter, 0, sizeof g.t_quarter);
     memset(g.t_eighth, 0, sizeof g.t_eighth);
     g.pic_w = g.pic_h = 0;
@@ -220,18 +249,20 @@ static void bloom_free(void)
 
 static int part(int size, int div) { return size / div < 1 ? 1 : size / div; }
 
-/* The bloom targets follow the picture's size. */
-static int bloom_resize(int pw, int ph)
+/* The depth-of-field and bloom targets follow the picture's size. */
+static int targets_resize(int pw, int ph)
 {
     if (pw == g.pic_w && ph == g.pic_h)
         return 0;
-    bloom_free();   /* (SDL waits for the frames still using them) */
+    targets_free();   /* (SDL waits for the frames still using them) */
     const SDL_GPUTextureUsageFlags use =
         SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
     for (int k = 0; k < 2; k++)
-        if (!(g.t_quarter[k] = make_tex(LIT_FORMAT, use, part(pw, 4), part(ph, 4))) ||
+        if (!(g.t_half[k] = make_tex(LIT_FORMAT, use, part(pw, 2), part(ph, 2))) ||
+            !(g.t_fgh[k] = make_tex(LIT_FORMAT, use, part(pw, 2), part(ph, 2))) ||
+            !(g.t_quarter[k] = make_tex(LIT_FORMAT, use, part(pw, 4), part(ph, 4))) ||
             !(g.t_eighth[k] = make_tex(LIT_FORMAT, use, part(pw, 8), part(ph, 8)))) {
-            bloom_free();
+            targets_free();
             return -1;
         }
     g.pic_w = pw;
@@ -248,14 +279,16 @@ void hd2d_gpu_shutdown(void)
         SDL_ReleaseGPUTransferBuffer(g.dev, g.upload);
         SDL_ReleaseGPUSampler(g.dev, g.nearest);
         SDL_ReleaseGPUSampler(g.dev, g.linear);
-        SDL_GPUTexture *t[] = {g.t_color, g.t_layer, g.t_lit, g.t_mat, g.t_osd, g.t_emit[0],
+        SDL_GPUTexture *t[] = {g.t_color, g.t_layer, g.t_behind, g.t_blayer, g.t_lit, g.t_mat, g.t_back, g.t_osd, g.t_emit[0],
                                g.t_emit[1]};
         for (size_t k = 0; k < sizeof t / sizeof *t; k++)
             SDL_ReleaseGPUTexture(g.dev, t[k]);
-        bloom_free();
+        targets_free();
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_emit);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_gauss);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_layers);
+        SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_coc);
+        SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_dofblur);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_bright);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_window);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_shot);
@@ -379,7 +412,47 @@ static int bright(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *src, SDL_GPUTexture
     return draw(cmd, g.p_bright, &ct, 1, in, 2, &bp, sizeof bp);
 }
 
-/* 2: bloom, two levels, as hd2d.c's post. */
+/* The shaders' uFocus and uDof (dof.glsl); the focal plane is at depth 0.5,
+   the foreground at layers.frag's depthOf(C_FORE). */
+static void focus_params(const hd2d_frame *f, float focus[4], float dof[4])
+{
+    focus[0] = f->focus_y, focus[1] = f->focus_band, focus[2] = f->focus_ramp, focus[3] = 0.5f;
+    dof[0] = f->dof_tilt, dof[1] = f->dof_depth, dof[2] = 0.22f, dof[3] = 0;
+}
+
+/* 2: depth of field: the blur amount and both planes at half size, then the
+   variable blur, H and V -> t_half[0], t_fgh[0]. */
+static int depth_of_field(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
+{
+    int w = part(f->pw, 2), h = part(f->ph, 2);
+    coc_params cp = {.size = {(float)w, (float)h}, .pic = {(float)f->pw, (float)f->ph}};
+    focus_params(f, cp.focus, cp.dof);
+    SDL_GPUColorTargetInfo to[2][2];
+    memset(to, 0, sizeof to);
+    for (int k = 0; k < 2; k++) {
+        to[k][0].texture = g.t_half[k];
+        to[k][1].texture = g.t_fgh[k];
+        for (int i = 0; i < 2; i++) {
+            to[k][i].load_op = SDL_GPU_LOADOP_DONT_CARE;
+            to[k][i].store_op = SDL_GPU_STOREOP_STORE;
+        }
+    }
+    SDL_GPUTextureSamplerBinding in[3] = {{g.t_lit, g.linear}, {g.t_back, g.linear},
+                                          {g.t_mat, g.nearest}};
+    if (draw(cmd, g.p_coc, to[0], 2, in, 3, &cp, sizeof cp))
+        return -1;
+    for (int k = 0; k < 2; k++) {
+        dofblur_params bp = {.dir = {k ? 0.0f : 1.0f / (float)w, k ? 1.0f / (float)h : 0.0f},
+                             .radius = f->dof_radius};
+        focus_params(f, bp.focus, bp.dof);
+        SDL_GPUTextureSamplerBinding src[2] = {{g.t_half[k], g.linear}, {g.t_fgh[k], g.linear}};
+        if (draw(cmd, g.p_dofblur, to[!k], 2, src, 2, &bp, sizeof bp))
+            return -1;
+    }
+    return 0;
+}
+
+/* 3: bloom, two levels, as hd2d.c's post. */
 static int bloom(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
 {
     int qw = part(f->pw, 4), qh = part(f->ph, 4), ew = part(f->pw, 8), eh = part(f->ph, 8);
@@ -394,19 +467,27 @@ static int bloom(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
 
 /* Record the whole frame, into out. The caller submits cmd whatever this returns. */
 static int record(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL_GPUTexture *out,
-                  const uint8_t *bgrx, const uint8_t *layers, const hd2d_frame *f)
+                  const hd2d_source *s, const hd2d_frame *f)
 {
+    /* Without the behind G-buffer the front layer stands in for it, as in
+       hd2d.c. */
+    int have_behind = s->behind && s->behind_layers;
+    const Uint32 behind_at = FRAME_BYTES + LAYER_BYTES;
     uint8_t *p = SDL_MapGPUTransferBuffer(g.dev, g.upload, true);
     if (!p)
         return -1;
-    memcpy(p, bgrx, FRAME_BYTES);
-    memcpy(p + FRAME_BYTES, layers, LAYER_BYTES);
+    memcpy(p, s->bgrx, FRAME_BYTES);
+    memcpy(p + FRAME_BYTES, s->layers, LAYER_BYTES);
+    memcpy(p + behind_at, have_behind ? s->behind : s->bgrx, FRAME_BYTES);
+    memcpy(p + behind_at + FRAME_BYTES, have_behind ? s->behind_layers : s->layers, LAYER_BYTES);
     SDL_UnmapGPUTransferBuffer(g.dev, g.upload);
     SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
     if (!cp)
         return -1;
     copy_to(cp, g.upload, 0, g.t_color, SCHED_WIDTH, SCHED_HEIGHT);
     copy_to(cp, g.upload, FRAME_BYTES, g.t_layer, SCHED_WIDTH, SCHED_HEIGHT);
+    copy_to(cp, g.upload, behind_at, g.t_behind, SCHED_WIDTH, SCHED_HEIGHT);
+    copy_to(cp, g.upload, behind_at + FRAME_BYTES, g.t_blayer, SCHED_WIDTH, SCHED_HEIGHT);
     if (f->osd_text)
         osd_upload(cp, f->osd_text);
     SDL_EndGPUCopyPass(cp);
@@ -421,20 +502,24 @@ static int record(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL_
                         .ambient = {0.47f, 0.5f, 0.58f, 0},
                         .haze = {0.75f, 0.82f, 0.95f, f->haze},
                         .misc = {f->ui_z, 3, 4, 0}};
-    SDL_GPUColorTargetInfo gbuf[2] = {
+    SDL_GPUColorTargetInfo gbuf[3] = {
         {.texture = g.t_lit, .load_op = SDL_GPU_LOADOP_DONT_CARE, .store_op = SDL_GPU_STOREOP_STORE,
          .cycle = true},
         {.texture = g.t_mat, .load_op = SDL_GPU_LOADOP_DONT_CARE, .store_op = SDL_GPU_STOREOP_STORE,
+         .cycle = true},
+        {.texture = g.t_back, .load_op = SDL_GPU_LOADOP_DONT_CARE, .store_op = SDL_GPU_STOREOP_STORE,
          .cycle = true}};
-    SDL_GPUTextureSamplerBinding in[3] = {{g.t_color, g.nearest}, {g.t_layer, g.nearest},
-                                          {g.t_emit[0], g.linear}};
-    if (draw(cmd, g.p_layers, gbuf, 2, in, 3, &lp, sizeof lp))
+    SDL_GPUTextureSamplerBinding in[5] = {{g.t_color, g.nearest}, {g.t_layer, g.nearest},
+                                          {g.t_emit[0], g.linear}, {g.t_behind, g.nearest},
+                                          {g.t_blayer, g.nearest}};
+    if (draw(cmd, g.p_layers, gbuf, 3, in, 5, &lp, sizeof lp))
         return -1;
 
-    if (bloom_resize(f->pw, f->ph) || (f->effects && bloom(cmd, f)))
+    if (targets_resize(f->pw, f->ph) ||
+        (f->effects && (depth_of_field(cmd, f) || bloom(cmd, f))))
         return -1;
 
-    /* 3: upscale, bloom, grade, message, at the output size. */
+    /* 4: upscale, depth of field, bloom, grade, message, at the output size. */
     float unit = (float)(f->ph / 180 > 2 ? f->ph / 180 : 2);
     present_params pp = {
         .rect = {(float)f->px, (float)f->py, (float)f->pw, (float)f->ph},
@@ -443,15 +528,18 @@ static int record(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL_
         .vignette = f->vignette, .grain = f->grain, .split = f->split, .time = f->time,
         .osd_alpha = g.t_osd ? f->osd_alpha : 0.0f, .effects = f->effects, .debug = f->debug,
         .bloom = f->bloom};
+    focus_params(f, pp.focus, pp.dof);
     SDL_GPUColorTargetInfo ct = {.texture = out, .load_op = SDL_GPU_LOADOP_DONT_CARE,
                                  .store_op = SDL_GPU_STOREOP_STORE};
-    SDL_GPUTextureSamplerBinding pic[6] = {{g.t_lit, g.linear}, {g.t_mat, g.nearest},
+    SDL_GPUTextureSamplerBinding pic[9] = {{g.t_lit, g.linear}, {g.t_mat, g.nearest},
                                            {g.t_color, g.nearest},
                                            {g.t_osd ? g.t_osd : g.t_mat, g.nearest},
                                            {g.t_quarter[0], g.linear},
                                            {f->bloom_quarter_only ? g.t_quarter[0]
-                                                                  : g.t_eighth[0], g.linear}};
-    return draw(cmd, pipe, &ct, 1, pic, 6, &pp, sizeof pp);
+                                                                  : g.t_eighth[0], g.linear},
+                                           {g.t_back, g.linear}, {g.t_half[0], g.linear},
+                                           {g.t_fgh[0], g.linear}};
+    return draw(cmd, pipe, &ct, 1, pic, 9, &pp, sizeof pp);
 }
 
 SDL_GPUDevice *hd2d_gpu_device(void) { return g.dev; }
@@ -487,8 +575,7 @@ static int capture_make(void)
     return -1;
 }
 
-int hd2d_gpu_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st,
-                   int capture, int *w, int *h)
+int hd2d_gpu_begin(const hd2d_source *s, int capture, int *w, int *h)
 {
     if (!g.dev || g.cmd)
         return -1;
@@ -510,9 +597,9 @@ int hd2d_gpu_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_s
         return SDL_SubmitGPUCommandBuffer(cmd) ? 0 : fail("cannot submit the frame");
     }
     hd2d_frame f;
-    hd2d_frame_begin(bgrx, layers, st, (int)g.w, (int)g.h, 0, &f);
+    hd2d_frame_begin(s->bgrx, s->layers, s->st, (int)g.w, (int)g.h, 0, &f);
     if ((capture && capture_make()) ||
-        record(cmd, g.p_window, g.t_cap ? g.t_cap : g.swap, bgrx, layers, &f)) {
+        record(cmd, g.p_window, g.t_cap ? g.t_cap : g.swap, s, &f)) {
         fail("cannot draw the frame");
         SDL_SubmitGPUCommandBuffer(cmd);   /* (one with a swapchain texture can't be cancelled) */
         capture_free();
@@ -594,8 +681,7 @@ int hd2d_gpu_end(uint8_t *pixels)
     return r;
 }
 
-int hd2d_gpu_shot(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st,
-                  int ow, int oh, uint8_t *out)
+int hd2d_gpu_shot(const hd2d_source *s, int ow, int oh, uint8_t *out)
 {
     if (!g.dev || ow < 8 || oh < 8)
         return -1;
@@ -607,8 +693,8 @@ int hd2d_gpu_shot(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_st
     SDL_GPUCommandBuffer *cmd = t && b ? SDL_AcquireGPUCommandBuffer(g.dev) : NULL;
     if (cmd) {
         hd2d_frame f;
-        hd2d_frame_begin(bgrx, layers, st, ow, oh, 1, &f);
-        int bad = record(cmd, g.p_shot, t, bgrx, layers, &f);
+        hd2d_frame_begin(s->bgrx, s->layers, s->st, ow, oh, 1, &f);
+        int bad = record(cmd, g.p_shot, t, s, &f);
         if (bad) {
             SDL_CancelGPUCommandBuffer(cmd);
         } else {

@@ -3,17 +3,20 @@
 //
 // SDL_GPU backend (hd2d_gpu.c), pass 1, at the console's resolution:
 // shaders/light.frag ported. Classify every pixel from the PPU's layer
-// G-buffer, then light it as a diorama; the UI keeps its own colors. Not
-// ported yet: the background plane (oBack).
-// Keep the classes and the lighting the same as light.frag's.
+// G-buffer, then light it as a diorama; the UI keeps its own colors. Keep the classes and the lighting the same as light.frag's.
 //
 // Outputs: oLit = lit color, depth (0 near .. 1 far)
-//          oMat = UI mask, actor mask, class / 8, z level / 31
+//          oMat = UI mask, actor mask, class / 8, (z level + 16 if a
+//                 foreground pixel has a real pixel behind it) / 31
+//          oBack = the background plane: oLit, except under foreground
+//                 pixels with something drawn behind them (light.frag)
 #version 450
 
 layout(set = 2, binding = 0) uniform sampler2D uColor;    // B8G8R8A8: .rgb is RGB
 layout(set = 2, binding = 1) uniform sampler2D uLayer;    // R8_UNORM: layerAt
 layout(set = 2, binding = 2) uniform sampler2D uLightMap; // linear: blurred light sources
+layout(set = 2, binding = 3) uniform sampler2D uBehind;   // the behind G-buffer's color
+layout(set = 2, binding = 4) uniform sampler2D uBLayer;   // and its layer byte
 layout(std140, set = 3, binding = 0) uniform Params {
     vec4 uAmount;     // relief, shadow, ao, rim
     vec4 uLightDir;   // towards the light, x right, y down, z viewer; w: point lights
@@ -25,6 +28,7 @@ layout(std140, set = 3, binding = 0) uniform Params {
 
 layout(location = 0) out vec4 oLit;
 layout(location = 1) out vec4 oMat;
+layout(location = 2) out vec4 oBack;
 
 const int C_BACKDROP = 0, C_FAR = 1, C_GROUND = 2, C_FORE = 3, C_ACTOR = 4, C_UI = 5;
 
@@ -85,11 +89,14 @@ void main()
     uint lb = layerAt(p);
     int c = classOf(lb);
     float depth = depthOf(c);
-    float zl = float(int(lb >> 4)) / 31.0;
+    int bc = classOf(uint(texelFetch(uBLayer, p, 0).r * 255.0 + 0.5));
+    bool bvalid = c == C_FORE && bc != C_BACKDROP;
+    float zl = float(int(lb >> 4) + (bvalid ? 16 : 0)) / 31.0;
 
     if (c == C_UI) {
         oLit = vec4(col, depth);
         oMat = vec4(1.0, 0.0, float(c) / 8.0, zl);
+        oBack = oLit;
         return;
     }
 
@@ -155,4 +162,20 @@ void main()
 
     oLit = vec4(lit, depth);
     oMat = vec4(0.0, c == C_ACTOR ? 1.0 : 0.0, float(c) / 8.0, zl);
+
+    // The background plane under foreground: what the foreground hides,
+    // with the same shadows, point lights and haze (no relief, which
+    // would need its neighbors).
+    oBack = oLit;
+    if (bvalid) {
+        vec3 bcol = texelFetch(uBehind, p, 0).rgb;
+        vec3 b = bcol;
+        if (bc != C_ACTOR)
+            b *= 1.0 - uAmount.y * 0.7 * s;
+        b += bcol * pl * uLightDir.w * (1.0 - 0.6 * smoothstep(0.6, 0.9, luma(bcol)));
+        if (bc == C_FAR || bc == C_BACKDROP)
+            b = mix(b, uHaze.rgb, uHaze.a * (bc == C_BACKDROP ? 0.35 : 0.2) *
+                                  smoothstep(0.03, 0.18, luma(bcol)));
+        oBack = vec4(b, depthOf(bc));
+    }
 }

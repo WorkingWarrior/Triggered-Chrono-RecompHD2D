@@ -1371,6 +1371,13 @@ static void light_pass(const settings *s, int ui_z, float scene_amt)
     prof_mark("light");
 }
 
+/* The blur's largest radius, in texels of the half-size targets, for a
+   picture ph pixels high. */
+static float dof_radius_for(const settings *s, int ph)
+{
+    return s->dof_radius * (float)ph / 1080.0f * 2.0f;
+}
+
 /* 2-5: the passes that read the picture, from the 2D path's source-size
    targets or (threeD) the 3D render's; with blend in (0, 1) the final
    pass is mixed over what is already there by that much (crossfade). */
@@ -1396,7 +1403,7 @@ static void post(const settings *s, int px, int py, int pw, int ph, int ow, int 
         p_glUniform1i(U(P_DOFBLUR, "uFg"), 1);
         p_glUniform4f(U(P_DOFBLUR, "uFocus"), g.focus_y, s->focus_band, s->focus_ramp, 0.5f);
         p_glUniform3f(U(P_DOFBLUR, "uDof"), dof_tilt, dof_depth, fore_depth);
-        float radius = s->dof_radius * (float)ph / 1080.0f * 2.0f;
+        float radius = dof_radius_for(s, ph);
         p_glUniform1f(U(P_DOFBLUR, "uRadius"), radius);
         bind_tex(0, g.half[0].tex);
         bind_tex(1, g.fgh[0].tex);
@@ -2487,6 +2494,12 @@ void hd2d_frame_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_pp
     f->vignette = s->vignette;
     f->grain = s->grain;
     f->split = s->split;
+    f->focus_y = g.focus_y;
+    f->focus_band = s->focus_band;
+    f->focus_ramp = s->focus_ramp;
+    f->dof_tilt = s->dof_tilt * a * field_amt;
+    f->dof_depth = s->dof_depth * a * field_amt;
+    f->dof_radius = dof_radius_for(s, f->ph);
     f->bloom = s->bloom;
     f->bloom_threshold = s->bloom_threshold;
     f->bloom_quarter_only = s->bloom_quarter_only;

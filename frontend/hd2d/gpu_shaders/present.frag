@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // SDL_GPU backend (hd2d_gpu.c), pass 2, at the output size: upscale.frag's
-// sharp bilinear upscale and final.frag's bloom, grade, vignette, grain, message
-// and debug views. The UI is put back sharp and ungraded. Not ported yet:
-// depth of field, tilt, side fill (the bars are black), HD text.
+// sharp bilinear upscale and final.frag's depth of field, bloom, grade,
+// vignette, grain, message and debug views. The UI is put back sharp and ungraded. Not ported yet:
+// tilt, side fill (the bars are black), HD text.
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "sharp.glsl"
+#include "dof.glsl"
 
 layout(set = 2, binding = 0) uniform sampler2D uLit;    // linear: lit picture, a = depth
 layout(set = 2, binding = 1) uniform sampler2D uMat;    // nearest: r = UI, b = class / 8
@@ -15,16 +16,24 @@ layout(set = 2, binding = 2) uniform sampler2D uOrig;   // nearest: the console'
 layout(set = 2, binding = 3) uniform sampler2D uOsd;    // nearest: message mask
 layout(set = 2, binding = 4) uniform sampler2D uBloomA; // linear: quarter size
 layout(set = 2, binding = 5) uniform sampler2D uBloomB; // linear: eighth size
+layout(set = 2, binding = 6) uniform sampler2D uLitBack;   // linear: the background plane
+layout(set = 2, binding = 7) uniform sampler2D uDof;       // linear, half size: it blurred, a = amount
+layout(set = 2, binding = 8) uniform sampler2D uFgDof;     // linear, half size: the foreground blurred
 layout(std140, set = 3, binding = 0) uniform Params {
     vec4 uRect;       // picture rectangle in output pixels: x, y, w, h (top-left origin)
     vec4 uOsdRect;    // the message's
     float uExposure, uSaturation, uContrast, uVignette;
     float uGrain, uSplit, uTime, uOsdAlpha;   // uOsdAlpha 0: no message
-    int uEffects, uDebug;   // uDebug: 0 off, 1 classes, 2 depth, 4 split compare
+    int uEffects, uDebug;   // uDebug: 0 off, 1 classes, 2 depth, 3 blur amount,
+                            // 4 split compare, 5 background plane
     float uBloom;
+    vec4 uFocus;      // dof.glsl
+    vec4 uDof3;
 };
 
 layout(location = 0) out vec4 oColor;
+
+#include "planes.glsl"
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 
@@ -68,20 +77,32 @@ vec3 shade(vec2 fc)
     vec2 uv = (fc - uRect.xy) / uRect.zw;   // picture coordinates, 0..1 inside
     if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0))))
         return vec3(0.0);
-    vec2 size = vec2(textureSize(uLit, 0));
-    vec4 scene = texture(uLit, sharpUV(uv, size, uRect.zw / size));
-    vec4 mat = texture(uMat, uv);
+    vec4 scene, back, mat;
+    planes(uv, uRect.zw / vec2(textureSize(uLit, 0)), scene, back, mat);
     if (uDebug == 1)
         return mix(classColor(mat.b), scene.rgb, 0.35);
     if (uDebug == 2)
         return vec3(scene.a);
+    if (uDebug == 3)
+        return vec3(texture(uDof, uv).a);
+    if (uDebug == 5)
+        return back.rgb;
     if (uDebug == 4 && uv.x < 0.5) {
         float line_ = 1.0 - step(1.5 / uRect.z, abs(uv.x - 0.5));
         return mix(texture(uOrig, uv).rgb, vec3(1.0), line_);
     }
     if (uEffects == 0 || mat.r > 0.5)   // effects off, or UI: the plain upscaled picture
         return scene.rgb;
-    vec3 c = scene.rgb;
+    // The background plane, blurred by its own amount, then the foreground
+    // plane over it: sharp in focus, else its blurred copy, whose soft edge
+    // lets the background through.
+    vec4 dof = texture(uDof, uv);
+    vec3 bg = mix(back.rgb, dof.rgb, smoothstep(0.0, 0.6, dof.a));
+    vec4 fg = vec4(scene.rgb * back.a, back.a);
+    float fgBlur = smoothstep(0.0, 0.6, cocAt(uv.y, uDof3.z, uFocus, uDof3.xyz));
+    if (fgBlur > 0.0)   // rows in focus skip the read
+        fg = mix(fg, texture(uFgDof, uv), fgBlur);
+    vec3 c = bg * (1.0 - fg.a) + fg.rgb;
     c += uBloom * (texture(uBloomA, uv).rgb * 0.6 + texture(uBloomB, uv).rgb * 0.8);
     c = grade(c, uv);
     c += (hash(fc + fract(uTime) * 61.0) - 0.5) * uGrain;

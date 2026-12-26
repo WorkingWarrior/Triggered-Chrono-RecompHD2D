@@ -4,9 +4,9 @@
  * HD-2D through SDL_GPU: a prototype beside the OpenGL renderer (hd2d.h),
  * which stays the default. The light sources are found and blurred into a
  * light map, the PPU's layer G-buffer is classified and lit at the console's
- * size, then come the bloom, the sharp upscale, the grade and the message, with the UI
+ * size, then come the depth of field, the bloom, the sharp upscale, the grade and the message, with the UI
  * ungraded. The look, aspect, debug view and message are hd2d.h's
- * (hd2d_set_preset ...); depth of field, tilt, side fill, the 3D
+ * (hd2d_set_preset ...); tilt, side fill, the 3D
  * diorama, asset packs and HD text are not ported.
  * Shaders: gpu_shaders/, embedded as SPIR-V, so it needs Vulkan. */
 #ifndef HD2D_GPU_H
@@ -31,14 +31,19 @@ const char *hd2d_gpu_describe(void);
    driver can. 0, or -1 if it can't be done. */
 int hd2d_gpu_set_vsync(int on);
 
+/* A console frame, as hd2d_render's: the behind G-buffer and st may be NULL. */
+typedef struct {
+    const uint8_t *bgrx, *layers, *behind, *behind_layers;
+    const sched_ppu_state *st;
+} hd2d_source;
+
 /* A frame for the window, at its current size (*w x *h). 1: the picture is
    recorded and overlays can draw over it (hd2d_gpu_target), then
    hd2d_gpu_end; 0: skipped (minimized, or the GPU still busy without vsync);
    -1: error; after either there is nothing to end. capture: the finished
    frame, overlays and all, will be read back; such a frame is not skipped
    for a busy GPU. */
-int hd2d_gpu_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st,
-                   int capture, int *w, int *h);
+int hd2d_gpu_begin(const hd2d_source *s, int capture, int *w, int *h);
 /* Between begin and end: the frame's command buffer, no pass open, and the
    texture the picture is in, of hd2d_gpu_format. */
 void hd2d_gpu_target(SDL_GPUCommandBuffer **cmd, SDL_GPUTexture **target);
@@ -50,7 +55,6 @@ SDL_GPUDevice *hd2d_gpu_device(void);
 SDL_GPUTextureFormat hd2d_gpu_format(void);
 
 /* Draw the frame offscreen and read it back: ow * oh * 4 bytes, B G R 0. */
-int hd2d_gpu_shot(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st,
-                  int ow, int oh, uint8_t *out);
+int hd2d_gpu_shot(const hd2d_source *s, int ow, int oh, uint8_t *out);
 
 #endif

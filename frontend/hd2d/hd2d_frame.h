@@ -18,6 +18,9 @@ typedef struct {
     float exposure, saturation, contrast, vignette, grain, split;
     float bloom, bloom_threshold;
     int bloom_quarter_only;           /* one bloom level, read for both */
+    float focus_y, focus_band, focus_ramp;    /* 0 top .. 1 */
+    float dof_tilt, dof_depth;        /* blur by distance from that line, and from its depth */
+    float dof_radius;                 /* in texels of the half-size targets */
     int effects, debug;
     float time;                       /* the grain's seed, 0..1 */
     float osd_alpha;                  /* 0: no message */

@@ -542,8 +542,8 @@ static int hd2d_mode, log_gpu, gl_es;   /* gl_es: the context is OpenGL ES (port
    OpenGL, the default. No touch overlay, asset pack art or HD text. */
 static int gpu_mode;
 
-/* The PPU's behind G-buffer: only while the look and the backend use it. */
-static int wants_behind(void) { return hd2d_mode && !gpu_mode && hd2d_wants_behind(); }
+/* The PPU's behind G-buffer: only while the look uses it. */
+static int wants_behind(void) { return hd2d_mode && hd2d_wants_behind(); }
 static int game_mode, preset_saved, preset_given;   /* port: device.h defaults */
 static quit_combo quitc;                            /* port: View+Menu quits */
 /* port: co-op (--coop): COOP_AUTO is on while two controllers are open. */
@@ -760,7 +760,8 @@ static int write_shot(const char *path, const uint8_t *bgrx, const uint8_t *laye
     int ok;
     if (gpu_mode) {
         uint8_t *buf = malloc((size_t)shot_w * shot_h * 4);
-        ok = buf && !hd2d_gpu_shot(bgrx, layers, st, shot_w, shot_h, buf) &&
+        ok = buf && !hd2d_gpu_shot(&(hd2d_source){bgrx, layers, behind, behind_layers, st}, shot_w,
+                                    shot_h, buf) &&
              !png_write_bgrx(path, buf, shot_w, shot_h);
         free(buf);
     } else if (hd2d_mode) {
@@ -805,14 +806,14 @@ static void take_shots(long f)
 /* The SDL_GPU backend's present: the picture, the menu or the overlays over
    it. The shots of the window are of the frame it shows, read back as it is
    presented (the GL path reads the back buffer just before). */
-static void present_gpu(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st)
+static void present_gpu(const hd2d_source *s)
 {
     int w, h;
     int menu = ui_is_open();   /* (drawing it may close it) */
     int menu_due = menu && menu_shot_path;
     int window_due = window_shot_path &&
                      window_shot_frame == (frontend_ready ? sched_frame_count() : -1);
-    if (hd2d_gpu_begin(bgrx, layers, st, menu_due || window_due, &w, &h) <= 0)
+    if (hd2d_gpu_begin(s, menu_due || window_due, &w, &h) <= 0)
         return;
     SDL_GPUCommandBuffer *cmd;
     SDL_GPUTexture *target;
@@ -2557,7 +2558,8 @@ static void choose_pacing(void)
 static void present_now(void)
 {
     if (gpu_mode)
-        present_gpu(sched_frame(), sched_layers(), sched_ppu_state_get());
+        present_gpu(&(hd2d_source){sched_frame(), sched_layers(), sched_behind(),
+                                   sched_behind_layers(), sched_ppu_state_get()});
     else if (hd2d_mode)
         present_hd2d();
     else
@@ -3219,7 +3221,7 @@ static uint8_t status_layers[SCHED_WIDTH * SCHED_HEIGHT];
 static void present_status(const uint8_t *bgrx)
 {
     if (gpu_mode) {
-        present_gpu(bgrx, status_layers, NULL);
+        present_gpu(&(hd2d_source){bgrx, status_layers, NULL, NULL, NULL});
     } else if (hd2d_mode) {
         int w, h;
         SDL_GetWindowSizeInPixels(win, &w, &h);
