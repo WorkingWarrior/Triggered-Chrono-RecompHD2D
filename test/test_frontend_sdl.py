@@ -178,7 +178,10 @@ def audio(fe):
           f"{m[0] if m else err}")
     if m:   # 3 s less the 57 ms the queue holds before it starts
         check(int(m[4]) > 48000 * 2, f"played {m[4]} sample frames")
-    check("960-frame buffer" in err, "the device has the 960-frame buffer asked for")
+    # The size asked for is a hint: the log must say what the device took, whatever it is.
+    b = re.search(r"(\d+)-frame buffer \(asked (\d+)\)", err)
+    check(b is not None and int(b[1]) > 0,
+          f"device buffer: {b[1]} frames, asked {b[2]}" if b else "device buffer: not logged")
     broken = dict(SDL_AUDIO_DRIVER="disk", SDL_AUDIO_DISK_OUTPUT_FILE=fe.path("none/x.raw"))
     rc, err = fe.run("no-device", timed, **broken)
     check(rc == 1 and "no audio device" in err, f"no device: the check fails (exit {rc})")

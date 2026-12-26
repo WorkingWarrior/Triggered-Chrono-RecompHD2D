@@ -230,8 +230,9 @@
 #define APP_NAME "CT Recomp"
 
 #define RATE 48000
-/* Device buffer: 960 samples, exactly 20 ms at 48 kHz. Queue target: two
-   device buffers plus one frame (800), ~57 ms. */
+/* Device buffer to ask for: 960 samples, exactly 20 ms at 48 kHz (the device
+   may take another; audio_open logs it). Queue target: two of these plus one
+   frame (800), ~57 ms. */
 #define AUDIO_BUFFER 960
 #define AUDIO_TARGET (2 * AUDIO_BUFFER + 800)
 #define AUDIO_MAX_DEV 0.005
@@ -2338,7 +2339,8 @@ static void audio_open(void)
         return;
     }
     int frames = 0;
-    if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(audio), &have, &frames))
+    if (audio_did(SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(audio), &have, &frames),
+                  "device format"))
         fprintf(stderr, "ct_sdl: audio: %s, %d Hz %s, %d channels, %d-frame buffer (asked %d)\n",
                 SDL_GetCurrentAudioDriver(), have.freq, SDL_GetAudioFormatName(have.format),
                 have.channels, frames, AUDIO_BUFFER);

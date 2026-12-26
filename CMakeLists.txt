@@ -445,7 +445,8 @@ add_test(NAME packs COMMAND test_packs ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
 # port: the installed data dir can build a module (every header the game's C
 # includes is installed); a gap here breaks every packaged first run.
 add_test(NAME install_layout COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/test/test_install_layout.py
-         ${CMAKE_COMMAND} ${CMAKE_BINARY_DIR})
+         ${CMAKE_COMMAND} ${CMAKE_BINARY_DIR} $<TARGET_EXISTS:ct_sdl_engine>)
+set_tests_properties(install_layout PROPERTIES SKIP_RETURN_CODE 77)   # no frontend: no install rules
 # port: audio packs (music.h): synthetic tones in a test pack; the
 # decoders on tones ffmpeg makes (skipped without it).
 add_executable(test_music test/test_music.c)
