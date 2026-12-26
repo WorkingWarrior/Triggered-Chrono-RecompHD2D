@@ -4,7 +4,7 @@
 // SDL_GPU backend (hd2d_gpu.c), pass 1, at the console's resolution:
 // shaders/light.frag ported. Classify every pixel from the PPU's layer
 // G-buffer, then light it as a diorama; the UI keeps its own colors. Not
-// ported yet: point lights (emit.frag) and the background plane (oBack).
+// ported yet: the background plane (oBack).
 // Keep the classes and the lighting the same as light.frag's.
 //
 // Outputs: oLit = lit color, depth (0 near .. 1 far)
@@ -13,9 +13,10 @@
 
 layout(set = 2, binding = 0) uniform sampler2D uColor;    // B8G8R8A8: .rgb is RGB
 layout(set = 2, binding = 1) uniform sampler2D uLayer;    // R8_UNORM: layerAt
+layout(set = 2, binding = 2) uniform sampler2D uLightMap; // linear: blurred light sources
 layout(std140, set = 3, binding = 0) uniform Params {
     vec4 uAmount;     // relief, shadow, ao, rim
-    vec4 uLightDir;   // towards the light, x right, y down, z viewer
+    vec4 uLightDir;   // towards the light, x right, y down, z viewer; w: point lights
     vec4 uKey;
     vec4 uAmbient;
     vec4 uHaze;       // color, amount
@@ -140,6 +141,11 @@ void main()
         float edge = 1.0 - isActor(p + toward);
         lit += uAmount.w * 0.35 * edge * uKey.rgb * (0.4 + luma(col));
     }
+
+    // Point lights: light sources found in the frame, blurred, light
+    // the surfaces around them (the sources themselves gain little).
+    vec3 pl = texture(uLightMap, (vec2(p) + 0.5) / vec2(gSize)).rgb;
+    lit += col * pl * uLightDir.w * (1.0 - 0.6 * smoothstep(0.6, 0.9, luma(col)));
 
     // Distance haze on the far planes.
     // (Not on black: a void or letterbox stays black.)

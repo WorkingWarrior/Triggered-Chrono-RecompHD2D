@@ -14,7 +14,7 @@
 typedef struct {
     int px, py, pw, ph;               /* the picture in the output, top-left origin */
     int ui_z;                         /* z level that is UI, -1: none */
-    float relief, shadow, ao, rim, haze;   /* scaled by the scene's share of the picture */
+    float relief, shadow, ao, rim, haze, point_light;   /* scaled by the scene's share of the picture */
     float exposure, saturation, contrast, vignette, grain, split;
     int effects, debug;
     float time;                       /* the grain's seed, 0..1 */

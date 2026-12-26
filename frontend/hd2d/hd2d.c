@@ -1342,6 +1342,12 @@ static void analyze(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_
     *focus_target = n[3] > 24 ? (float)(ysum / wsum / SCHED_HEIGHT) : 0.55f;
 }
 
+/* Point lights matter in the dark (dark_amt); a: the scene effects' share. */
+static float point_light_amount(const settings *s, float a)
+{
+    return s->point_light * a * (0.25f + 0.75f * dark_amt);
+}
+
 /* 1: light, at the console's size (the 2D path). */
 static void light_pass(const settings *s, int ui_z, float scene_amt)
 {
@@ -1351,8 +1357,7 @@ static void light_pass(const settings *s, int ui_z, float scene_amt)
     p_glUniform1i(U(P_LIGHT, "uUiZ"), ui_z);
     float a = s->effects ? scene_amt : 0.0f;
     p_glUniform4f(U(P_LIGHT, "uAmount"), s->relief * a, s->shadow * a, s->ao * a, s->rim * a);
-    p_glUniform4f(U(P_LIGHT, "uAmount2"), s->haze * a, s->point_light * a * (0.25f + 0.75f * dark_amt),
-                  0, 0);
+    p_glUniform4f(U(P_LIGHT, "uAmount2"), s->haze * a, point_light_amount(s, a), 0, 0);
     p_glUniform1i(U(P_LIGHT, "uLightMap"), 2);
     p_glUniform1i(U(P_LIGHT, "uBehind"), 3);
     p_glUniform1i(U(P_LIGHT, "uBLayer"), 4);
@@ -2475,6 +2480,7 @@ void hd2d_frame_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_pp
     f->ao = s->ao * a;
     f->rim = s->rim * a;
     f->haze = s->haze * a;
+    f->point_light = point_light_amount(s, a);
     f->exposure = s->exposure;
     f->saturation = s->saturation;
     f->contrast = s->contrast;

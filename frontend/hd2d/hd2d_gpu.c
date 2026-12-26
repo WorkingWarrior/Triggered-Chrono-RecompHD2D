@@ -21,7 +21,19 @@
 #define MAT_FORMAT SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM
 #define SHOT_FORMAT SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM
 
+/* The light map: a quarter of the console's size, as hd2d.c's. */
+enum { EMIT_W = SCHED_WIDTH / 4, EMIT_H = SCHED_HEIGHT / 4 };
+
 /* The shaders' uniform blocks (std140). */
+typedef struct {
+    float threshold;
+    Sint32 ui_z, pad[2];
+} emit_params;
+
+typedef struct {
+    float dir[2], pad[2];
+} gauss_params;
+
 typedef struct {
     float amount[4], light_dir[4], key[4], ambient[4], haze[4];
     Sint32 misc[4];
@@ -37,8 +49,9 @@ typedef struct {
 static struct {
     SDL_GPUDevice *dev;
     SDL_Window *win;   /* claimed */
-    SDL_GPUGraphicsPipeline *p_layers, *p_window, *p_shot;
+    SDL_GPUGraphicsPipeline *p_emit, *p_gauss, *p_layers, *p_window, *p_shot;
     SDL_GPUTexture *t_color, *t_layer, *t_lit, *t_mat, *t_osd;
+    SDL_GPUTexture *t_emit[2];   /* the light map, and its blur's scratch */
     SDL_GPUSampler *nearest, *linear;
     SDL_GPUTransferBuffer *upload;
     /* The frame between hd2d_gpu_begin and hd2d_gpu_end. */
@@ -106,20 +119,26 @@ static int make_pipelines(void)
     SDL_GPUShader *vs = make_shader(spv_fullscreen_vert, sizeof spv_fullscreen_vert,
                                     SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
     SDL_GPUShader *layers = make_shader(spv_layers_frag, sizeof spv_layers_frag,
-                                        SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
+                                        SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1);
+    SDL_GPUShader *emit = make_shader(spv_emit_frag, sizeof spv_emit_frag,
+                                      SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
+    SDL_GPUShader *gauss = make_shader(spv_gauss_frag, sizeof spv_gauss_frag,
+                                       SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
     SDL_GPUShader *present = make_shader(spv_present_frag, sizeof spv_present_frag,
                                          SDL_GPU_SHADERSTAGE_FRAGMENT, 4, 1);
     const SDL_GPUTextureFormat gbuf[2] = {LIT_FORMAT, MAT_FORMAT}, shot = SHOT_FORMAT;
     const SDL_GPUTextureFormat swap = SDL_GetGPUSwapchainTextureFormat(g.dev, g.win);
-    if (vs && layers && present) {
-        g.p_layers = make_pipeline(vs, layers, gbuf, 2);
+    if (vs && emit && gauss && layers && present) {
+        g.p_emit = make_pipeline(vs, emit, gbuf, 1);
+        g.p_gauss = g.p_emit ? make_pipeline(vs, gauss, gbuf, 1) : NULL;
+        g.p_layers = !g.p_gauss ? NULL : make_pipeline(vs, layers, gbuf, 2);
         g.p_window = g.p_layers ? make_pipeline(vs, present, &swap, 1) : NULL;
         g.p_shot = g.p_window ? make_pipeline(vs, present, &shot, 1) : NULL;
     }
     /* The pipelines keep what they need. (Releasing NULL would replace the
        error the caller reports.) */
-    SDL_GPUShader *made[3] = {vs, layers, present};
-    for (int k = 0; k < 3; k++)
+    SDL_GPUShader *made[] = {vs, emit, gauss, layers, present};
+    for (size_t k = 0; k < sizeof made / sizeof *made; k++)
         if (made[k])
             SDL_ReleaseGPUShader(g.dev, made[k]);
     return g.p_shot ? 0 : -1;
@@ -163,6 +182,8 @@ int hd2d_gpu_init(SDL_Window *win)
         !(g.t_layer = make_tex(SDL_GPU_TEXTUREFORMAT_R8_UNORM, in, SCHED_WIDTH, SCHED_HEIGHT)) ||
         !(g.t_lit = make_tex(LIT_FORMAT, target, SCHED_WIDTH, SCHED_HEIGHT)) ||
         !(g.t_mat = make_tex(MAT_FORMAT, target, SCHED_WIDTH, SCHED_HEIGHT)) ||
+        !(g.t_emit[0] = make_tex(LIT_FORMAT, target, EMIT_W, EMIT_H)) ||
+        !(g.t_emit[1] = make_tex(LIT_FORMAT, target, EMIT_W, EMIT_H)) ||
         !(g.nearest = make_sampler(SDL_GPU_FILTER_NEAREST)) ||
         !(g.linear = make_sampler(SDL_GPU_FILTER_LINEAR)) ||
         !(g.upload = SDL_CreateGPUTransferBuffer(g.dev, &tb)))
@@ -184,9 +205,12 @@ void hd2d_gpu_shutdown(void)
         SDL_ReleaseGPUTransferBuffer(g.dev, g.upload);
         SDL_ReleaseGPUSampler(g.dev, g.nearest);
         SDL_ReleaseGPUSampler(g.dev, g.linear);
-        SDL_GPUTexture *t[] = {g.t_color, g.t_layer, g.t_lit, g.t_mat, g.t_osd};
+        SDL_GPUTexture *t[] = {g.t_color, g.t_layer, g.t_lit, g.t_mat, g.t_osd, g.t_emit[0],
+                               g.t_emit[1]};
         for (size_t k = 0; k < sizeof t / sizeof *t; k++)
             SDL_ReleaseGPUTexture(g.dev, t[k]);
+        SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_emit);
+        SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_gauss);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_layers);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_window);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_shot);
@@ -271,6 +295,25 @@ static int draw(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe,
     return 0;
 }
 
+/* 0: light sources, blurred (twice, H and V) -> the light map in t_emit[0]. */
+static int light_map(SDL_GPUCommandBuffer *cmd, int ui_z)
+{
+    SDL_GPUColorTargetInfo ct = {.texture = g.t_emit[0], .load_op = SDL_GPU_LOADOP_DONT_CARE,
+                                 .store_op = SDL_GPU_STOREOP_STORE};
+    SDL_GPUTextureSamplerBinding in[2] = {{g.t_color, g.nearest}, {g.t_layer, g.nearest}};
+    emit_params ep = {.threshold = 0.66f, .ui_z = ui_z};
+    if (draw(cmd, g.p_emit, &ct, 1, in, 2, &ep, sizeof ep))
+        return -1;
+    for (int k = 0; k < 4; k++) {
+        gauss_params gp = {.dir = {k & 1 ? 0.0f : 1.0f / EMIT_W, k & 1 ? 1.0f / EMIT_H : 0.0f}};
+        SDL_GPUTextureSamplerBinding src = {g.t_emit[k & 1], g.linear};
+        ct.texture = g.t_emit[!(k & 1)];
+        if (draw(cmd, g.p_gauss, &ct, 1, &src, 1, &gp, sizeof gp))
+            return -1;
+    }
+    return 0;
+}
+
 /* Record the whole frame, into out. The caller submits cmd whatever this returns. */
 static int record(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL_GPUTexture *out,
                   const uint8_t *bgrx, const uint8_t *layers, const hd2d_frame *f)
@@ -290,9 +333,12 @@ static int record(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL_
         osd_upload(cp, f->osd_text);
     SDL_EndGPUCopyPass(cp);
 
+    if (light_map(cmd, f->ui_z))
+        return -1;
+
     /* 1: classify and light, at the console's size (hd2d.c's light_pass). */
     layers_params lp = {.amount = {f->relief, f->shadow, f->ao, f->rim},
-                        .light_dir = {-0.5f, -0.65f, 0.58f, 0},
+                        .light_dir = {-0.5f, -0.65f, 0.58f, f->point_light},
                         .key = {0.55f, 0.51f, 0.44f, 0},
                         .ambient = {0.47f, 0.5f, 0.58f, 0},
                         .haze = {0.75f, 0.82f, 0.95f, f->haze},
@@ -302,8 +348,9 @@ static int record(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL_
          .cycle = true},
         {.texture = g.t_mat, .load_op = SDL_GPU_LOADOP_DONT_CARE, .store_op = SDL_GPU_STOREOP_STORE,
          .cycle = true}};
-    SDL_GPUTextureSamplerBinding in[2] = {{g.t_color, g.nearest}, {g.t_layer, g.nearest}};
-    if (draw(cmd, g.p_layers, gbuf, 2, in, 2, &lp, sizeof lp))
+    SDL_GPUTextureSamplerBinding in[3] = {{g.t_color, g.nearest}, {g.t_layer, g.nearest},
+                                          {g.t_emit[0], g.linear}};
+    if (draw(cmd, g.p_layers, gbuf, 2, in, 3, &lp, sizeof lp))
         return -1;
 
     /* 2: upscale, grade, message, at the output size. */
