@@ -20,6 +20,7 @@
 #include "input.h"
 #include "osd_text.h"
 #include "png.h"
+#include "render_read.h"
 #include "saves.h"
 #include "savestate.h"
 #include "sched.h"
@@ -133,11 +134,11 @@ static long want_since;              /* frame a save was asked at */
 static long frames_run;              /* this session (since start or the last load) */
 static int user_preset = -1;         /* HD-2D preset before the battery changed it */
 static int on_batt, batt_checked;
-static Uint32 batt_at;
+static uint64_t batt_at;
 static int focus_pause;              /* pause_on_focus_loss, auto decided */
 static int focus_lost;               /* paused for it */
 static int focus_pending;            /* lost: pause if it stays lost a moment */
-static Uint32 focus_since;
+static uint64_t focus_since;
 static SDL_Window *focus_win;
 
 /* scripted actions (--qol-action F:NAME) */
@@ -309,7 +310,7 @@ static void battery_check(void)
 {
     if (set.battery == BATT_OFF && !on_batt)
         return;
-    Uint32 now = SDL_GetTicks();
+    uint64_t now = SDL_GetTicks();
     if (batt_checked && now - batt_at < 5000)
         return;
     batt_checked = 1;
@@ -942,7 +943,7 @@ static void prompt_answer(int yes)
 static int key_action(SDL_Scancode sc, SDL_Keymod mod)
 {
     ct_action bound = bindings_for_key(bindings_current(), sc);
-    if (mod & KMOD_SHIFT) {
+    if (mod & SDL_KMOD_SHIFT) {
         if (bound == ACTION_QUICKSAVE) {
             qol_save_slot(slot);
             return 1;
@@ -954,7 +955,7 @@ static int key_action(SDL_Scancode sc, SDL_Keymod mod)
     }
     if (bound != ACTION_NONE)
         return 0;
-    int ctrl = (mod & KMOD_CTRL) != 0;
+    int ctrl = (mod & SDL_KMOD_CTRL) != 0;
     switch (sc) {
     case SDL_SCANCODE_F7: qol_slot_next(); return 1;
     case SDL_SCANCODE_GRAVE: qol_ffwd_toggle(); return 1;
@@ -995,66 +996,67 @@ int qol_event(const SDL_Event *ev, long frame)
     if (!inited)
         return 0;
     switch (ev->type) {
-    case SDL_KEYDOWN:
+    case SDL_EVENT_KEY_DOWN:
         if (ev->key.repeat)
             return (paused & P_PROMPT) != 0;
         if (paused & P_PROMPT) {
-            SDL_Scancode sc = ev->key.keysym.scancode;
+            SDL_Scancode sc = ev->key.scancode;
             if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_Y || sc == SDL_SCANCODE_X)
                 prompt_answer(1);
             else if (sc == SDL_SCANCODE_ESCAPE || sc == SDL_SCANCODE_N ||
                      sc == SDL_SCANCODE_BACKSPACE || sc == SDL_SCANCODE_Z)
                 prompt_answer(0);
-            return !(sc == SDL_SCANCODE_Q && (ev->key.keysym.mod & KMOD_CTRL));
+            return !(sc == SDL_SCANCODE_Q && (ev->key.mod & SDL_KMOD_CTRL));
         }
-        if (key_action(ev->key.keysym.scancode, (SDL_Keymod)ev->key.keysym.mod))
+        if (key_action(ev->key.scancode, (SDL_Keymod)ev->key.mod))
             return 1;
-        if (paused && !(ev->key.keysym.mod & KMOD_CTRL) &&
-            bindings_for_key(bindings_current(), ev->key.keysym.scancode) == ACTION_NONE) {
+        if (paused && !(ev->key.mod & SDL_KMOD_CTRL) &&
+            bindings_for_key(bindings_current(), ev->key.scancode) == ACTION_NONE) {
             pause_clear(paused);   /* any other key goes on */
             return 1;
         }
         return 0;
-    case SDL_CONTROLLERBUTTONDOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         if (paused & P_PROMPT) {
-            if (ev->cbutton.button == SDL_CONTROLLER_BUTTON_A)
+            if (ev->gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH)
                 prompt_answer(1);
-            else if (ev->cbutton.button == SDL_CONTROLLER_BUTTON_B)
+            else if (ev->gbutton.button == SDL_GAMEPAD_BUTTON_EAST)
                 prompt_answer(0);
             return 1;
         }
         if (paused && bindings_for_button(bindings_current(),
-                                          (SDL_GameControllerButton)ev->cbutton.button) ==
+                                          (SDL_GamepadButton)ev->gbutton.button) ==
                           ACTION_NONE) {
             pause_clear(paused);
             return 1;
         }
         return 0;
-    case SDL_CONTROLLERDEVICEREMOVED:
+    case SDL_EVENT_GAMEPAD_REMOVED:
         if (set.pause_pad == ON && !(paused & P_PROMPT)) {
             pause_set(P_PAD);
             fprintf(stderr, "ct_sdl: a controller went: paused\n");
         }
         return 0;
-    case SDL_WINDOWEVENT:
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
         /* Not at once: windows flick out of focus and back as they appear
            (and under compositors that move it around). */
-        if (ev->window.event == SDL_WINDOWEVENT_FOCUS_LOST && focus_pause) {
+        if (focus_pause) {
             focus_pending = 1;
             focus_since = SDL_GetTicks();
             focus_win = SDL_GetWindowFromID(ev->window.windowID);
-        } else if (ev->window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
-            focus_pending = 0;
-            if (focus_lost) {
-                focus_lost = 0;
-                pause_clear(P_FOCUS);
-            }
         }
         return 0;
-    case SDL_APP_WILLENTERBACKGROUND:
+    case SDL_EVENT_WINDOW_FOCUS_GAINED:
+        focus_pending = 0;
+        if (focus_lost) {
+            focus_lost = 0;
+            pause_clear(P_FOCUS);
+        }
+        return 0;
+    case SDL_EVENT_WILL_ENTER_BACKGROUND:
         sleeping(1);
         return 0;
-    case SDL_APP_DIDENTERFOREGROUND:
+    case SDL_EVENT_DID_ENTER_FOREGROUND:
         sleeping(0);
         return 0;
     default:
@@ -1259,6 +1261,7 @@ static SDL_Texture *crt_mask(SDL_Renderer *ren, int pw, int ph)
     if (mask) {
         SDL_UpdateTexture(mask, NULL, px, pw * 4);
         SDL_SetTextureBlendMode(mask, SDL_BLENDMODE_MOD);
+        SDL_SetTextureScaleMode(mask, SDL_SCALEMODE_NEAREST);   /* SDL 3's default is linear */
     }
     free(px);
     mask_ren = ren;
@@ -1270,8 +1273,10 @@ static SDL_Texture *crt_mask(SDL_Renderer *ren, int pw, int ph)
 void qol_plain_draw(SDL_Renderer *ren, SDL_Texture *frame, int w, int h)
 {
     SDL_Rect r;
+    SDL_FRect f;
     qol_picture_rect(w, h, &r.x, &r.y, &r.w, &r.h);
-    SDL_RenderCopy(ren, frame, NULL, &r);
+    SDL_RectToFRect(&r, &f);
+    SDL_RenderTexture(ren, frame, NULL, &f);
     if (!set.crt)
         return;
     static int no_glow;
@@ -1283,22 +1288,23 @@ void qol_plain_draw(SDL_Renderer *ren, SDL_Texture *frame, int w, int h)
     if (!no_glow) {
         SDL_BlendMode was;
         SDL_GetTextureBlendMode(frame, &was);
-        if (SDL_SetTextureBlendMode(frame, add)) {
+        if (!SDL_SetTextureBlendMode(frame, add)) {
             no_glow = 1;
         } else {
             int g = r.h / SCHED_HEIGHT + 1;
-            SDL_Rect big = {r.x - g, r.y - g / 2, r.w + 2 * g, r.h + g};
-            SDL_SetTextureScaleMode(frame, SDL_ScaleModeLinear);
+            SDL_FRect big = {(float)(r.x - g), (float)(r.y - g / 2), (float)(r.w + 2 * g),
+                             (float)(r.h + g)};
+            SDL_SetTextureScaleMode(frame, SDL_SCALEMODE_LINEAR);
             SDL_SetTextureColorMod(frame, 52, 52, 52);
-            SDL_RenderCopy(ren, frame, NULL, &big);
+            SDL_RenderTexture(ren, frame, NULL, &big);
             SDL_SetTextureColorMod(frame, 255, 255, 255);
-            SDL_SetTextureScaleMode(frame, SDL_ScaleModeNearest);
+            SDL_SetTextureScaleMode(frame, SDL_SCALEMODE_NEAREST);
             SDL_SetTextureBlendMode(frame, was);
         }
     }
     SDL_Texture *m = crt_mask(ren, r.w, r.h);
     if (m)
-        SDL_RenderCopy(ren, m, NULL, &r);
+        SDL_RenderTexture(ren, m, NULL, &f);
 }
 
 int qol_plain_shot(SDL_Renderer *ren, SDL_Texture *frame, int w, int h, const char *path)
@@ -1306,11 +1312,11 @@ int qol_plain_shot(SDL_Renderer *ren, SDL_Texture *frame, int w, int h, const ch
     SDL_Texture *t = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, w, h);
     uint8_t *buf = malloc((size_t)w * h * 4);
     int r = -1;
-    if (t && buf && !SDL_SetRenderTarget(ren, t)) {
+    if (t && buf && SDL_SetRenderTarget(ren, t)) {
         SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
         SDL_RenderClear(ren);
         qol_plain_draw(ren, frame, w, h);
-        r = SDL_RenderReadPixels(ren, NULL, SDL_PIXELFORMAT_ARGB8888, buf, w * 4) ? -1 : 0;
+        r = render_read_bgrx(ren, buf, w, h);
         SDL_SetRenderTarget(ren, NULL);
         if (!r)
             r = png_write_bgrx(path, buf, w, h);

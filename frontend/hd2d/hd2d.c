@@ -36,7 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 #include "hd2d_shaders.h"   /* generated: tools/embed_text.py */
 #include "osd_text.h"   /* port: the message mask, with glyphs */
@@ -217,8 +217,8 @@ static int load_gl(void)
     int missing = 0;
 #define X(ret, name, args)                                                     \
     {                                                                          \
-        void *sym = SDL_GL_GetProcAddress(#name);                              \
-        memcpy(&p_##name, &sym, sizeof sym); /* object -> function pointer */  \
+        SDL_FunctionPointer sym = SDL_GL_GetProcAddress(#name);                \
+        memcpy(&p_##name, &sym, sizeof sym);                                   \
     }                                                                          \
     if (!p_##name) {                                                           \
         fprintf(stderr, "hd2d: missing GL function %s\n", #name);             \
@@ -262,7 +262,10 @@ static struct {
 
 static void *gl_sym(const char *name)
 {
-    return SDL_GL_GetProcAddress(name);
+    SDL_FunctionPointer f = SDL_GL_GetProcAddress(name);
+    void *sym;
+    memcpy(&sym, &f, sizeof sym);
+    return sym;
 }
 
 static void prof_init(int gles)

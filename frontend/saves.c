@@ -14,7 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 #include "bus.h"
 #include "settings.h"
@@ -24,7 +24,7 @@
 static char path[PATHLEN];   /* "" while saving is off */
 static uint8_t on_disk[CT_SRAM_SIZE];   /* what the file holds */
 static uint8_t prev[CT_SRAM_SIZE];      /* the SRAM at the previous frame edge */
-static Uint32 last_write, dirty_since;
+static uint64_t last_write, dirty_since;
 static int have_write, dirty, exit_hooked;
 static const char *dump_path;
 static long cur_frame = -1;   /* for the log: the frame a timed write follows */
@@ -242,7 +242,7 @@ void saves_frame(long f)
         dirty = 0;
         return;
     }
-    Uint32 now = SDL_GetTicks();
+    uint64_t now = SDL_GetTicks();
     if (!dirty) {
         dirty = 1;
         dirty_since = now;
@@ -552,7 +552,7 @@ static void backup_auto(void)
         backup_data(data);
 }
 
-static Uint32 backup_status_at;   /* settings rows: when the list was last made */
+static uint64_t backup_status_at;   /* settings rows: when the list was last made */
 
 int saves_backup_now(void)
 {
@@ -644,7 +644,7 @@ static int row_count;
 
 static void rows_refresh(void)
 {
-    Uint32 now = SDL_GetTicks();
+    uint64_t now = SDL_GetTicks();
     if (backup_status_at && now - backup_status_at < 1000)
         return;
     backup_status_at = now ? now : 1;
