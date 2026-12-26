@@ -20,7 +20,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 #include "bus.h"
 #include "device.h"
@@ -150,13 +150,13 @@ static void scr_show(int shot)
 
 /* ---- events ---- */
 
-static SDL_GameController *pads[4];
+static SDL_Gamepad *pads[4];
 
 typedef struct {
     int quit, key;
     int button;          /* port: the last controller button pressed, or -1 */
     SDL_Scancode sc;     /* the last key pressed */
-    char *drop;   /* SDL_free it */
+    char *drop;   /* our copy: SDL_free it */
 } events;
 
 #define EVENTS_INIT {0, 0, -1, SDL_SCANCODE_UNKNOWN, NULL}
@@ -166,7 +166,7 @@ typedef struct {
    sends those for A and B). */
 static int ev_yes(const events *e)
 {
-    return e->button == SDL_CONTROLLER_BUTTON_A || e->sc == SDL_SCANCODE_RETURN ||
+    return e->button == SDL_GAMEPAD_BUTTON_SOUTH || e->sc == SDL_SCANCODE_RETURN ||
            e->sc == SDL_SCANCODE_KP_ENTER || e->sc == SDL_SCANCODE_SPACE;
 }
 
@@ -181,31 +181,29 @@ static void pump(events *e)
     SDL_Event ev;
     hid_deck_update();   /* port: InputPlumber's Deck pad (hid_deck.h) */
     while (SDL_PollEvent(&ev)) {
-        if (ev.type == SDL_QUIT) {
+        if (ev.type == SDL_EVENT_QUIT) {
             e->quit = 1;
-        } else if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
-            if (ev.key.keysym.scancode == SDL_SCANCODE_Q && (ev.key.keysym.mod & KMOD_CTRL))
+        } else if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
+            if (ev.key.scancode == SDL_SCANCODE_Q && (ev.key.mod & SDL_KMOD_CTRL))
                 e->quit = 1;
             else {
                 e->key = 1;
-                e->sc = ev.key.keysym.scancode;
+                e->sc = ev.key.scancode;
             }
-        } else if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
+        } else if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
             e->key = 1;
-            e->button = ev.cbutton.button;
-        } else if (ev.type == SDL_FINGERDOWN) {
+            e->button = ev.gbutton.button;
+        } else if (ev.type == SDL_EVENT_FINGER_DOWN) {
             e->key = 1;   /* a tap counts too (phones) */
-        } else if (ev.type == SDL_CONTROLLERDEVICEADDED) {
+        } else if (ev.type == SDL_EVENT_GAMEPAD_ADDED) {
             for (int k = 0; k < 4; k++)
                 if (!pads[k]) {
-                    pads[k] = SDL_GameControllerOpen(ev.cdevice.which);
+                    pads[k] = SDL_OpenGamepad(ev.gdevice.which);
                     break;
                 }
-        } else if (ev.type == SDL_DROPFILE) {
-            if (!e->drop)
-                e->drop = ev.drop.file;
-            else
-                SDL_free(ev.drop.file);
+        } else if (ev.type == SDL_EVENT_DROP_FILE) {
+            if (!e->drop && ev.drop.data)
+                e->drop = SDL_strdup(ev.drop.data);   /* the event's own is SDL's */
         }
     }
 }
@@ -214,7 +212,7 @@ static void close_pads(void)
 {
     for (int k = 0; k < 4; k++)
         if (pads[k]) {
-            SDL_GameControllerClose(pads[k]);
+            SDL_CloseGamepad(pads[k]);
             pads[k] = NULL;
         }
 }
@@ -624,7 +622,7 @@ static int wait_for_drop(char *path, size_t n, const char *problem)
     char why[512], headered[PATHLEN] = "";
     snprintf(why, sizeof why, "%s", problem ? problem : "");
     int shot = 1, searches = 1, gm = device_game_mode(NULL);
-    Uint32 last_scan = SDL_GetTicks();
+    uint64_t last_scan = SDL_GetTicks();
     for (;;) {
         scr_clear("No ROM found. Put your ROM file in:", C_TEXT);
         /* The folders, short: relative to the home folder (the font has
@@ -786,7 +784,7 @@ static int build(const char *rom)
                                            : "cannot start the build tool");
         return 1;
     }
-    Uint32 t0 = SDL_GetTicks();
+    uint64_t t0 = SDL_GetTicks();
     new_step = 1;
     for (;;) {
         events e = EVENTS_INIT;
@@ -798,7 +796,7 @@ static int build(const char *rom)
             return FIRSTRUN_QUIT;
         }
         int eof = child_read(&c, on_build_line);
-        build_screen((SDL_GetTicks() - t0) / 1000);
+        build_screen((unsigned)((SDL_GetTicks() - t0) / 1000));
         scr_show(new_step);
         new_step = 0;
         if (eof)
@@ -807,7 +805,7 @@ static int build(const char *rom)
     }
     int status = child_wait(&c);
     fprintf(stderr, "ct_sdl: build_module.py exited with %d after %u s\n", status,
-            (SDL_GetTicks() - t0) / 1000);
+            (unsigned)((SDL_GetTicks() - t0) / 1000));
     return status == 0 ? 0 : 1;
 }
 
@@ -863,9 +861,10 @@ int firstrun(const firstrun_opts *o)
     }
     snprintf(pref, sizeof pref, "%s", p);
     SDL_free(p);
-    for (int k = 0; k < SDL_NumJoysticks() && k < 4; k++)
-        if (SDL_IsGameController(k))
-            pads[k] = SDL_GameControllerOpen(k);
+    SDL_JoystickID *ids = SDL_GetGamepads(NULL);
+    for (int k = 0; ids && ids[k] && k < 4; k++)
+        pads[k] = SDL_OpenGamepad(ids[k]);
+    SDL_free(ids);
 
     /* The ROM: --rom, $CT_ROM, the remembered one, else a dropped file. */
     static char rom[PATHLEN], why[512], problem[512];   /* problem: the first one */

@@ -48,8 +48,8 @@ static struct {
     unsigned char done[T_COUNT];
     long menu_opens0;
     int menu_known;
-    Uint32 all_done_at;
-    Uint32 pulsed_at;   /* the rumble step's last pulse (0: none yet) */
+    uint64_t all_done_at;
+    uint64_t pulsed_at;   /* the rumble step's last pulse (0: none yet) */
     int pulses;
 } P;
 
@@ -99,47 +99,47 @@ void padtest_event(const SDL_Event *ev)
 {
     if (!P.on)
         return;
-    if (ev->type == SDL_CONTROLLERBUTTONDOWN && rumble_asked() &&
-        (ev->cbutton.button == SDL_CONTROLLER_BUTTON_A ||
-         ev->cbutton.button == SDL_CONTROLLER_BUTTON_B)) {
-        rumble_answer(ev->cbutton.button == SDL_CONTROLLER_BUTTON_A);
+    if (ev->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && rumble_asked() &&
+        (ev->gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH ||
+         ev->gbutton.button == SDL_GAMEPAD_BUTTON_EAST)) {
+        rumble_answer(ev->gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH);
         return;
     }
-    if (ev->type == SDL_CONTROLLERBUTTONDOWN) {
-        switch (ev->cbutton.button) {
-        case SDL_CONTROLLER_BUTTON_A: tick_off(T_A); break;
-        case SDL_CONTROLLER_BUTTON_B: tick_off(T_B); break;
-        case SDL_CONTROLLER_BUTTON_X: tick_off(T_X); break;
-        case SDL_CONTROLLER_BUTTON_Y: tick_off(T_Y); break;
-        case SDL_CONTROLLER_BUTTON_DPAD_UP: tick_off(T_UP); break;
-        case SDL_CONTROLLER_BUTTON_DPAD_DOWN: tick_off(T_DOWN); break;
-        case SDL_CONTROLLER_BUTTON_DPAD_LEFT: tick_off(T_LEFT); break;
-        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: tick_off(T_RIGHT); break;
-        case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: tick_off(T_L1); break;
-        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: tick_off(T_R1); break;
-        case SDL_CONTROLLER_BUTTON_BACK: tick_off(T_VIEW); break;
-        case SDL_CONTROLLER_BUTTON_START: tick_off(T_MENU); break;
+    if (ev->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+        switch (ev->gbutton.button) {
+        case SDL_GAMEPAD_BUTTON_SOUTH: tick_off(T_A); break;
+        case SDL_GAMEPAD_BUTTON_EAST: tick_off(T_B); break;
+        case SDL_GAMEPAD_BUTTON_WEST: tick_off(T_X); break;
+        case SDL_GAMEPAD_BUTTON_NORTH: tick_off(T_Y); break;
+        case SDL_GAMEPAD_BUTTON_DPAD_UP: tick_off(T_UP); break;
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN: tick_off(T_DOWN); break;
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT: tick_off(T_LEFT); break;
+        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: tick_off(T_RIGHT); break;
+        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: tick_off(T_L1); break;
+        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: tick_off(T_R1); break;
+        case SDL_GAMEPAD_BUTTON_BACK: tick_off(T_VIEW); break;
+        case SDL_GAMEPAD_BUTTON_START: tick_off(T_MENU); break;
         /* SDL's Deck driver: paddle2 = L4, paddle4 = L5 (left), paddle1 = R4,
            paddle3 = R5 (right). Either one on a side counts. */
-        case SDL_CONTROLLER_BUTTON_PADDLE2:
-        case SDL_CONTROLLER_BUTTON_PADDLE4: tick_off(T_BACK_L); break;
-        case SDL_CONTROLLER_BUTTON_PADDLE1:
-        case SDL_CONTROLLER_BUTTON_PADDLE3: tick_off(T_BACK_R); break;
+        case SDL_GAMEPAD_BUTTON_LEFT_PADDLE1:
+        case SDL_GAMEPAD_BUTTON_LEFT_PADDLE2: tick_off(T_BACK_L); break;
+        case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1:
+        case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2: tick_off(T_BACK_R); break;
         default: break;
         }
-    } else if (ev->type == SDL_CONTROLLERAXISMOTION) {
-        int v = ev->caxis.value;
-        switch (ev->caxis.axis) {
-        case SDL_CONTROLLER_AXIS_LEFTX:
-        case SDL_CONTROLLER_AXIS_LEFTY:
+    } else if (ev->type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
+        int v = ev->gaxis.value;
+        switch (ev->gaxis.axis) {
+        case SDL_GAMEPAD_AXIS_LEFTX:
+        case SDL_GAMEPAD_AXIS_LEFTY:
             if (abs(v) > 20000)
                 tick_off(T_STICK);
             break;
-        case SDL_CONTROLLER_AXIS_TRIGGERLEFT:
+        case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:
             if (v > 24000)
                 tick_off(T_L2);
             break;
-        case SDL_CONTROLLER_AXIS_TRIGGERRIGHT:
+        case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER:
             if (v > 24000)
                 tick_off(T_R2);
             break;
@@ -159,7 +159,7 @@ int padtest_tick(long menu_opens)
         tick_off(T_CHORD);
     }
     if (rumble_asked()) {   /* a pulse now, and again every 2 s until answered */
-        Uint32 now = SDL_GetTicks();
+        uint64_t now = SDL_GetTicks();
         if (!P.pulsed_at || now - P.pulsed_at >= RUMBLE_EVERY_MS) {
             if (!P.pulses)
                 fprintf(stderr, "ct_sdl: pad test: rumble: a pulse every 2 s; A if you feel it, "

@@ -1,4 +1,4 @@
-/* SDL2 frontend: the game in $CT_ROM from reset, in the system-mode
+/* SDL3 frontend: the game in $CT_ROM from reset, in the system-mode
  * interpreter under the frame scheduler, in a window titled from the ROM
  * header.
  *
@@ -173,13 +173,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if defined(__unix__) || defined(__APPLE__)
+#if defined(__unix__) || defined(SDL_PLATFORM_APPLE)
 #include <time.h>
 #include <dirent.h>     /* port: the menu lists the asset packs */
 #include <sys/stat.h>
 #endif
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>   /* here only: main is SDL_main on Android */
 
 #include "actions.h"  /* port: back buttons, quick save / load, fast-forward */
 #include "bindings.h"
@@ -289,24 +290,27 @@ static void report_exit(void)
 
 static void print_controllers(void)
 {
-    int n = SDL_NumJoysticks();
+    int n = 0;
+    SDL_JoystickID *ids = SDL_GetJoysticks(&n);
     fprintf(stderr, "ct_sdl: %d joystick(s)\n", n);
-    for (int k = 0; k < n; k++) {
-        const char *name = SDL_JoystickNameForIndex(k);
+    for (int k = 0; ids && k < n; k++) {
+        SDL_JoystickID id = ids[k];
+        const char *name = SDL_GetJoystickNameForID(id);
         fprintf(stderr, "ct_sdl:   #%d \"%s\" %s\n", k, name ? name : "?",
-                SDL_IsGameController(k) ? "(game controller)" : "(joystick only: not used)");
-        if (SDL_IsGameController(k)) {
-            char *m = SDL_GameControllerMappingForDeviceIndex(k);
+                SDL_IsGamepad(id) ? "(game controller)" : "(joystick only: not used)");
+        if (SDL_IsGamepad(id)) {
+            char *m = SDL_GetGamepadMappingForID(id);
             fprintf(stderr, "ct_sdl:     SDL mapping: %s\n", m ? m : "?");
             SDL_free(m);
             /* port: what it has for the frontend's actions and glyphs */
-            int type = SDL_GameControllerTypeForIndex(k);
-            uint16_t vid = SDL_JoystickGetDeviceVendor(k), pid = SDL_JoystickGetDeviceProduct(k);
+            int type = SDL_GetGamepadTypeForID(id);
+            uint16_t vid = SDL_GetJoystickVendorForID(id), pid = SDL_GetJoystickProductForID(id);
             int fam = glyphs_family(type, vid, pid, name, device_kind() == DEVICE_STEAM_DECK);
             fprintf(stderr, "ct_sdl:     %04x:%04x, SDL type %d, glyphs %s\n", vid, pid, type,
                     glyphs_family_name(fam));
         }
     }
+    SDL_free(ids);
     {
         const char *why;
         if (input_under_steam_input(&why))
@@ -319,34 +323,37 @@ static void print_controllers(void)
                     "the window quits.\n");
 }
 
-static int pad_button(void *ctx, SDL_GameControllerButton b)
+static int pad_button(void *ctx, SDL_GamepadButton b)
 {
-    return SDL_GameControllerGetButton(ctx, b);
+    return SDL_GetGamepadButton(ctx, b);
 }
 
-static int pad_axis(void *ctx, SDL_GameControllerAxis a)
+static int pad_axis(void *ctx, SDL_GamepadAxis a)
 {
-    return SDL_GameControllerGetAxis(ctx, a);
+    return SDL_GetGamepadAxis(ctx, a);
 }
 
-static SDL_JoystickID pad_id(SDL_GameController *c)
+static SDL_JoystickID pad_id(SDL_Gamepad *c)   /* 0: none */
 {
-    return c ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(c)) : -1;
+    return c ? SDL_GetGamepadID(c) : 0;
 }
 
 /* The first game controller other than a and b (port: co-op's pads skip
    the ones already open). */
-static SDL_GameController *open_controller_except2(SDL_GameController *a, SDL_GameController *b)
+static SDL_Gamepad *open_controller_except2(SDL_Gamepad *a, SDL_Gamepad *b)
 {
-    for (int k = 0; k < SDL_NumJoysticks(); k++) {
-        SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(k);
-        if (SDL_IsGameController(k) && id != pad_id(a) && id != pad_id(b))
-            return SDL_GameControllerOpen(k);
-    }
-    return NULL;
+    SDL_Gamepad *c = NULL;
+    SDL_JoystickID *ids = SDL_GetGamepads(NULL), ia = pad_id(a), ib = pad_id(b);
+    for (int k = 0; ids && ids[k]; k++)
+        if (ids[k] != ia && ids[k] != ib) {
+            c = SDL_OpenGamepad(ids[k]);
+            break;
+        }
+    SDL_free(ids);
+    return c;
 }
 
-static SDL_GameController *open_controller(void)
+static SDL_Gamepad *open_controller(void)
 {
     return open_controller_except2(NULL, NULL);
 }
@@ -363,9 +370,9 @@ static replay_rec rec;
 /* Host state shared by main and the frame hook. */
 static SDL_Renderer *ren;
 static SDL_Texture *tex;
-static SDL_AudioDeviceID audio;
-static SDL_GameController *pad;
-static SDL_GameController *pad2, *pad3;   /* port: co-op, the second and third controllers */
+static SDL_AudioStream *audio;   /* owns its device: destroying it closes both */
+static SDL_Gamepad *pad;
+static SDL_Gamepad *pad2, *pad3;   /* port: co-op, the second and third controllers */
 static resampler rs;
 static int playing;
 static double level_avg = AUDIO_TARGET;
@@ -541,7 +548,7 @@ static long last_pad_press = -1000;   /* frame of the last controller button */
 static int gyro_on, steam_hidapi = 1;
 static float gyro_strength = 1.0f;
 static gyro_cam gyro;
-static SDL_GameController *gyro_pad;  /* the pad whose gyro is on */
+static SDL_Gamepad *gyro_pad;  /* the pad whose gyro is on */
 static long quit_asked = -1;                        /* frame the question went up */
 #define MAX_SHOTS 64
 static struct { long frame; const char *path; } shots[MAX_SHOTS];
@@ -573,7 +580,7 @@ static void ui_draw(int w, int h)
 static int menu_hold_mask;    /* after closing: pad 1 kept from the game until let go */
 static int frontend_ready;    /* window, audio and scheduler up: settings apply live */
 static int cursor_shown = 1;
-static uint32_t mouse_moved_at;
+static uint64_t mouse_moved_at;
 #define CURSOR_IDLE_MS 2000
 static int stick_chord, stick_chorded;   /* L3 + R3: the menu */
 /* port: --hash-log FILE: per frame, a hash of WRAM and the picture (as
@@ -654,7 +661,7 @@ static void take_menu_shot(int w, int h)
 static void present_plain(const uint8_t *bgrx)
 {
     int w, h;
-    SDL_GetRendererOutputSize(ren, &w, &h);
+    SDL_GetCurrentRenderOutputSize(ren, &w, &h);
     SDL_UpdateTexture(tex, NULL, bgrx, SCHED_WIDTH * 4);
     SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
     SDL_RenderClear(ren);
@@ -668,8 +675,9 @@ static void present_plain(const uint8_t *bgrx)
         SDL_UpdateTexture(tex2, NULL, view2_px, SCHED_WIDTH * 4);
         for (int k = 0; k < 2; k++) {
             int slot = k ^ second_first;
-            SDL_Rect dst = {p.x + (side ? slot * hw : 0), p.y + (side ? 0 : slot * hh), p.w, p.h};
-            SDL_RenderCopy(ren, k ? tex2 : tex, NULL, &dst);
+            SDL_FRect dst = {(float)(p.x + (side ? slot * hw : 0)),
+                             (float)(p.y + (side ? 0 : slot * hh)), (float)p.w, (float)p.h};
+            SDL_RenderTexture(ren, k ? tex2 : tex, NULL, &dst);
         }
         if (ui_is_open()) {
             ui_draw(w, h);
@@ -763,7 +771,7 @@ static void take_shots(long f)
 static void present_hd2d(void)
 {
     int w, h;
-    SDL_GL_GetDrawableSize(win, &w, &h);
+    SDL_GetWindowSizeInPixels(win, &w, &h);
     hd2d_set_scene(scene_now());
     hd2d_render(hd_text_now.bgrx ? hd_text_now.bgrx : sched_frame(),
                 hd_text_now.layers ? hd_text_now.layers : sched_layers(), sched_behind(),
@@ -799,7 +807,7 @@ static int wst_places_work(void)   /* a driver that reports real window places *
 {
     const char *d = SDL_GetCurrentVideoDriver();
     return d && strcmp(d, "wayland") && strcmp(d, "offscreen") && strcmp(d, "dummy") &&
-           strcmp(d, "KMSDRM") && strcmp(d, "kmsdrm");
+           strcmp(d, "kmsdrm");
 }
 
 /* Take the window's windowed geometry (not while fullscreen: that is the
@@ -827,13 +835,24 @@ static int wst_dirty(void)
 /* Is a place on a display (so a monitor that is gone doesn't strand the window)? */
 static int wst_on_screen(int x, int y, int w)
 {
-    for (int k = 0, n = SDL_GetNumVideoDisplays(); k < n; k++) {
+    int on = 0;
+    SDL_DisplayID *ids = SDL_GetDisplays(NULL);
+    for (int k = 0; ids && ids[k] && !on; k++) {
         SDL_Rect r;
-        if (!SDL_GetDisplayBounds(k, &r) && x + w / 2 >= r.x && x + w / 2 < r.x + r.w &&
-            y + 16 >= r.y && y + 16 < r.y + r.h)
-            return 1;
+        on = SDL_GetDisplayBounds(ids[k], &r) && x + w / 2 >= r.x && x + w / 2 < r.x + r.w &&
+             y + 16 >= r.y && y + 16 < r.y + r.h;
     }
-    return 0;
+    SDL_free(ids);
+    return on;
+}
+
+/* SDL 3 only asks the desktop: wait for its answer (SDL gives up by
+   itself), so a resize that comes with it isn't taken for the window's
+   own size (wst_track). */
+static void window_fullscreen(int on)
+{
+    SDL_SetWindowFullscreen(win, on != 0);
+    SDL_SyncWindow(win);
 }
 
 /* port: a message on screen (HD-2D or the plain picture), [token]s as
@@ -890,11 +909,11 @@ static void coop_update(void)
         return;
     if (said || n > 1) {
         char msg[200];
-        const char *name = pad2 ? SDL_GameControllerName(pad2) : "the script";
+        const char *name = pad2 ? SDL_GetGamepadName(pad2) : "the script";
         if (n > 1)
             snprintf(msg, sizeof msg, "Co-op: on, player 2 is %s%s%s", name ? name : "?",
                      n > 2 ? ", player 3 is " : "",
-                     n > 2 && SDL_GameControllerName(pad3) ? SDL_GameControllerName(pad3) : "");
+                     n > 2 && SDL_GetGamepadName(pad3) ? SDL_GetGamepadName(pad3) : "");
         else
             snprintf(msg, sizeof msg, "Co-op: off");
         osd(msg);
@@ -961,8 +980,8 @@ static int hd2d_key(SDL_Scancode sc)
         return 1;
     }
     if (sc == SDL_SCANCODE_F11) {
-        int fs = SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP;
-        SDL_SetWindowFullscreen(win, fs ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+        int fs = SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN;
+        window_fullscreen(!fs);
         wst.fs = !fs;
         settings_save();
         return 1;
@@ -1119,7 +1138,7 @@ static int parse_preset(const char *v)
 }
 
 /* port: the glyphs of a controller, when it is the one used. */
-static void use_glyphs_of(SDL_GameController *c)
+static void use_glyphs_of(SDL_Gamepad *c)
 {
     int set = c ? glyphs_family_of(c) : GLYPHS_KEYBOARD;
     if (set != glyphs_in_use() && log_input)
@@ -1323,7 +1342,7 @@ static void set_fullscreen(void *u, int v)
 {
     (void)u;
     if (win && !game_mode) {
-        SDL_SetWindowFullscreen(win, v ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+        window_fullscreen(v);
         wst_track();
     }
     wst.fs = v;
@@ -1347,10 +1366,10 @@ static int get_menu_scale(void *u) { (void)u; return menu_scale; }
 static void set_menu_scale(void *u, int v) { (void)u; menu_scale = v; }
 
 /* Controls: the bindable buttons (bindings.h) and the actions' keys */
-static const struct { SDL_GameControllerButton b; const char *label; } bind_rows[] = {
-    {SDL_CONTROLLER_BUTTON_PADDLE2, "L4 (back button)"}, {SDL_CONTROLLER_BUTTON_PADDLE1, "R4 (back button)"},
-    {SDL_CONTROLLER_BUTTON_PADDLE4, "L5 (back button)"}, {SDL_CONTROLLER_BUTTON_PADDLE3, "R5 (back button)"},
-    {SDL_CONTROLLER_BUTTON_MISC1, "Extra button"},      {SDL_CONTROLLER_BUTTON_TOUCHPAD, "Touchpad click"},
+static const struct { SDL_GamepadButton b; const char *label; } bind_rows[] = {
+    {SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, "L4 (back button)"}, {SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, "R4 (back button)"},
+    {SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, "L5 (back button)"}, {SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2, "R5 (back button)"},
+    {SDL_GAMEPAD_BUTTON_MISC1, "Extra button"},      {SDL_GAMEPAD_BUTTON_TOUCHPAD, "Touchpad click"},
 };
 #define N_BIND_ROWS (int)(sizeof bind_rows / sizeof *bind_rows)
 static const char *action_labels[ACTION_COUNT];
@@ -1365,11 +1384,7 @@ static int get_key(void *u) { return bindings_current()->key[(intptr_t)u]; }
 static void set_key(void *u, int v)
 {
     bindings_keys_release();
-    bindings *b = bindings_current();
-    for (int a = 0; a < ACTION_COUNT && v; a++)   /* one action per key */
-        if (b->key[a] == (SDL_Scancode)v)
-            b->key[a] = SDL_SCANCODE_UNKNOWN;
-    b->key[(intptr_t)u] = (SDL_Scancode)v;
+    bindings_set_key(bindings_current(), (ct_action)(intptr_t)u, (SDL_Scancode)v);
 }
 static const char *key_namer(int sc) { return SDL_GetScancodeName((SDL_Scancode)sc); }
 static int get_hidapi(void *u) { (void)u; return steam_hidapi; }
@@ -1584,7 +1599,7 @@ static void packs_refresh(void)
     char *dir = SDL_GetPrefPath("ct-recomp", menu_game_id ? menu_game_id : "game");
     snprintf(packs_folder, sizeof packs_folder, "%spacks", dir ? dir : "./");
     SDL_free(dir);
-#if defined(__unix__) || defined(__APPLE__)
+#if defined(__unix__) || defined(SDL_PLATFORM_APPLE)
     DIR *d = opendir(packs_folder);
     struct dirent *e;
     while (d && (e = readdir(d)))
@@ -1930,7 +1945,7 @@ static void register_settings(void)
         {"Roboto", "Apache-2.0", "This menu's font (Christian Robertson, Google)."},
         {"cgltf", "MIT", "glTF reader for asset packs' models (Johannes Kuhlmann)."},
         {"Kenney Input Prompts", "CC0-1.0", "The button pictures (Kenney)."},
-        {"SDL2", "Zlib", "Windows, input and sound (the SDL developers)."},
+        {"SDL3", "Zlib", "Windows, input and sound (the SDL developers)."},
     };
     for (size_t k = 0; k < sizeof lic / sizeof *lic; k++)
         settings_register(&(setting){.label = lic[k].name, .category = "About",
@@ -1968,16 +1983,16 @@ static void gyro_frame(void)
     if (gyro_pad != pad) {
         gyro_pad = NULL;
         gyro.tilt = gyro.yaw = 0.0f;
-        if (pad && SDL_GameControllerHasSensor(pad, SDL_SENSOR_GYRO) &&
-            !SDL_GameControllerSetSensorEnabled(pad, SDL_SENSOR_GYRO, SDL_TRUE)) {
+        if (pad && SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO) &&
+            SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_GYRO, true)) {
             gyro_pad = pad;
-            fprintf(stderr, "ct_sdl: gyro aiming with \"%s\"\n", SDL_GameControllerName(pad));
+            fprintf(stderr, "ct_sdl: gyro aiming with \"%s\"\n", SDL_GetGamepadName(pad));
         }
         if (!gyro_pad)
             hd2d_set_camera_offset(0.0f, 0.0f);
     }
     float rate[3] = {0};
-    if (!gyro_pad || SDL_GameControllerGetSensorData(gyro_pad, SDL_SENSOR_GYRO, rate, 3))
+    if (!gyro_pad || !SDL_GetGamepadSensorData(gyro_pad, SDL_SENSOR_GYRO, rate, 3))
         return;
     gyro_cam_step(&gyro, rate, (float)(FRAME_NS / 1e9), gyro_strength);
     hd2d_set_camera_offset(gyro.tilt, gyro.yaw);
@@ -1990,9 +2005,9 @@ static void poll_input(long f)
     {   /* port: lay the touch overlay out; scripted touches for frame f+1 */
         int w = 0, h = 0;
         if (hd2d_mode)
-            SDL_GL_GetDrawableSize(win, &w, &h);
+            SDL_GetWindowSizeInPixels(win, &w, &h);
         else
-            SDL_GetRendererOutputSize(ren, &w, &h);
+            SDL_GetCurrentRenderOutputSize(ren, &w, &h);
         touch_set_screen(win, w, h, picture_rect(w, h));
         touch_test_inject(f + 1);
     }
@@ -2018,50 +2033,50 @@ static void poll_input(long f)
         }
         /* port: QOL keys, the pause and the resume prompt; while the menu
            is open, only what it watches of the window and the pads */
-        if ((!ui_is_open() || ev.type == SDL_WINDOWEVENT ||
-             ev.type == SDL_CONTROLLERDEVICEREMOVED) && qol_event(&ev, f))
+        if ((!ui_is_open() ||
+             (ev.type >= SDL_EVENT_WINDOW_FIRST && ev.type <= SDL_EVENT_WINDOW_LAST) ||
+             ev.type == SDL_EVENT_GAMEPAD_REMOVED) && qol_event(&ev, f))
             continue;
-        if (log_input && (ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) && !ev.key.repeat)
+        if (log_input && (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP) && !ev.key.repeat)
             fprintf(stderr, "ct_sdl: frame %ld key %s %s (scancode %d)\n", f,
-                    SDL_GetScancodeName(ev.key.keysym.scancode),
-                    ev.type == SDL_KEYDOWN ? "down" : "up", ev.key.keysym.scancode);
-        if (log_input && (ev.type == SDL_CONTROLLERBUTTONDOWN || ev.type == SDL_CONTROLLERBUTTONUP))
+                    SDL_GetScancodeName(ev.key.scancode),
+                    ev.type == SDL_EVENT_KEY_DOWN ? "down" : "up", ev.key.scancode);
+        if (log_input && (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || ev.type == SDL_EVENT_GAMEPAD_BUTTON_UP))
             fprintf(stderr, "ct_sdl: frame %ld controller button %s %s\n", f,
-                    SDL_GameControllerGetStringForButton(ev.cbutton.button),
-                    ev.type == SDL_CONTROLLERBUTTONDOWN ? "down" : "up");
-        if (ev.type == SDL_WINDOWEVENT && (ev.window.event == SDL_WINDOWEVENT_RESIZED ||
-                                           ev.window.event == SDL_WINDOWEVENT_MOVED ||
-                                           ev.window.event == SDL_WINDOWEVENT_RESTORED))
+                    SDL_GetGamepadStringForButton(ev.gbutton.button),
+                    ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ? "down" : "up");
+        if (ev.type == SDL_EVENT_WINDOW_RESIZED || ev.type == SDL_EVENT_WINDOW_MOVED ||
+            ev.type == SDL_EVENT_WINDOW_RESTORED)
             wst_track();
-        if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+        if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
             bindings_keys_release();   /* port: no fast-forward stuck on */
             focused = 0;               /* port: mute_unfocused */
         }
-        if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED)
+        if (ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED)
             focused = 1;
-        if (ev.type == SDL_MOUSEMOTION && ev.motion.which != SDL_TOUCH_MOUSEID) {
+        if (ev.type == SDL_EVENT_MOUSE_MOTION && ev.motion.which != SDL_TOUCH_MOUSEID) {
             mouse_moved_at = SDL_GetTicks();   /* port: the cursor shows while it moves */
             if (!cursor_shown && !game_mode) {
-                SDL_ShowCursor(SDL_ENABLE);
+                SDL_ShowCursor();
                 cursor_shown = 1;
             }
         }
-        if (ev.type == SDL_CONTROLLERBUTTONDOWN) {   /* port: glyphs of the pad used */
-            SDL_GameController *c = SDL_GameControllerFromInstanceID(ev.cbutton.which);
+        if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {   /* port: glyphs of the pad used */
+            SDL_Gamepad *c = SDL_GetGamepadFromID(ev.gbutton.which);
             last_pad_press = f;
             if (c)
                 use_glyphs_of(c);
-        } else if (ev.type == SDL_KEYDOWN && !ev.key.repeat && f - last_pad_press > 10) {
+        } else if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat && f - last_pad_press > 10) {
             use_glyphs_of(NULL);   /* not a key Steam Input sent with a button */
         }
-        if (ev.type == SDL_QUIT) {
-            set_exit_reason("SDL_QUIT event (window closed, or quit requested by the "
+        if (ev.type == SDL_EVENT_QUIT) {
+            set_exit_reason("SDL_EVENT_QUIT event (window closed, or quit requested by the "
                             "desktop or another program)");
             running = 0;
             continue;
         }
-        if (ev.type == SDL_KEYDOWN && ev.key.keysym.scancode == SDL_SCANCODE_Q &&
-            (ev.key.keysym.mod & KMOD_CTRL)) {
+        if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.scancode == SDL_SCANCODE_Q &&
+            (ev.key.mod & SDL_KMOD_CTRL)) {
             set_exit_reason("Ctrl+Q");
             running = 0;
             continue;
@@ -2069,16 +2084,16 @@ static void poll_input(long f)
         if (quickmenu_is_open()) {
             /* port: the quick menu has the keys, buttons, stick, mouse and
                touch; its key (F1, or the one bound) closes it. */
-            int up = ev.type == SDL_KEYUP || ev.type == SDL_CONTROLLERBUTTONUP;
+            int up = ev.type == SDL_EVENT_KEY_UP || ev.type == SDL_EVENT_GAMEPAD_BUTTON_UP;
             if (quickmenu_event(&ev) && !up)
                 continue;
-            if (ev.type == SDL_KEYDOWN) {
+            if (ev.type == SDL_EVENT_KEY_DOWN) {
                 if (!ev.key.repeat &&
-                    bindings_for_key(bindings_current(), ev.key.keysym.scancode) == ACTION_QUICKMENU)
+                    bindings_for_key(bindings_current(), ev.key.scancode) == ACTION_QUICKMENU)
                     quickmenu_close();
                 continue;
             }
-            if (ev.type == SDL_CONTROLLERBUTTONDOWN || ev.type == SDL_CONTROLLERAXISMOTION)
+            if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || ev.type == SDL_EVENT_GAMEPAD_AXIS_MOTION)
                 continue;
         }
         if (menu_is_open()) {
@@ -2086,35 +2101,35 @@ static void poll_input(long f)
                or button let go still reaches the rest below (so nothing
                held when it opened stays held); device and window events
                too. Its own key (F10) closes it. */
-            int up = ev.type == SDL_KEYUP || ev.type == SDL_CONTROLLERBUTTONUP;
+            int up = ev.type == SDL_EVENT_KEY_UP || ev.type == SDL_EVENT_GAMEPAD_BUTTON_UP;
             if (menu_event(&ev) && !up)
                 continue;
-            if (ev.type == SDL_KEYDOWN) {
+            if (ev.type == SDL_EVENT_KEY_DOWN) {
                 if (!ev.key.repeat && !menu_capturing_key() &&
-                    bindings_for_key(bindings_current(), ev.key.keysym.scancode) == ACTION_MENU)
+                    bindings_for_key(bindings_current(), ev.key.scancode) == ACTION_MENU)
                     menu_close();
                 continue;
             }
-            if (ev.type == SDL_CONTROLLERBUTTONDOWN || ev.type == SDL_CONTROLLERAXISMOTION)
+            if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || ev.type == SDL_EVENT_GAMEPAD_AXIS_MOTION)
                 continue;
         }
-        if (ev.type == SDL_KEYDOWN && !ev.key.repeat && hd2d_key(ev.key.keysym.scancode)) {
+        if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat && hd2d_key(ev.key.scancode)) {
             /* port: renderer controls, not game input */
-        } else if ((ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) &&
-                   bindings_key_event(bindings_current(), ev.key.keysym.scancode,
-                                      ev.type == SDL_KEYDOWN, ev.key.repeat)) {
+        } else if ((ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP) &&
+                   bindings_key_event(bindings_current(), ev.key.scancode,
+                                      ev.type == SDL_EVENT_KEY_DOWN, ev.key.repeat)) {
             /* port: a frontend action's key (bindings.h), not game input */
-        } else if ((ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) && !ev.key.repeat) {
-            key_filter_key(&keys, ev.key.keysym.scancode, ev.type == SDL_KEYDOWN, f);
-        } else if ((ev.type == SDL_CONTROLLERBUTTONDOWN || ev.type == SDL_CONTROLLERBUTTONUP) &&
-                   (ev.cbutton.button == SDL_CONTROLLER_BUTTON_RIGHTSTICK ||
-                    ev.cbutton.button == SDL_CONTROLLER_BUTTON_LEFTSTICK)) {
+        } else if ((ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP) && !ev.key.repeat) {
+            key_filter_key(&keys, ev.key.scancode, ev.type == SDL_EVENT_KEY_DOWN, f);
+        } else if ((ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || ev.type == SDL_EVENT_GAMEPAD_BUTTON_UP) &&
+                   (ev.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK ||
+                    ev.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_STICK)) {
             /* port: stick clicks (no SNES button) drive the renderer on
                handhelds without function keys: R3 preset, L3 aspect, on
                release; both together open the menu (any pad without back
                buttons has them) and then neither does its own. */
-            int bit = ev.cbutton.button == SDL_CONTROLLER_BUTTON_RIGHTSTICK ? 1 : 2;
-            if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
+            int bit = ev.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK ? 1 : 2;
+            if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
                 key_filter_button(&keys, f);
                 stick_chord |= bit;
                 if (stick_chord == 3 && !stick_chorded) {
@@ -2133,30 +2148,30 @@ static void poll_input(long f)
                 if (!stick_chord)
                     stick_chorded = 0;
             }
-        } else if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
+        } else if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
             key_filter_button(&keys, f);
-        } else if (ev.type == SDL_CONTROLLERDEVICEADDED && !pad) {
+        } else if (ev.type == SDL_EVENT_GAMEPAD_ADDED && !pad) {
             pad = open_controller();
             pads_changed();   /* port */
             if (pad) {
-                fprintf(stderr, "ct_sdl: using \"%s\" on pad 1\n", SDL_GameControllerName(pad));
+                fprintf(stderr, "ct_sdl: using \"%s\" on pad 1\n", SDL_GetGamepadName(pad));
                 use_glyphs_of(pad);
             }
-        } else if (ev.type == SDL_CONTROLLERDEVICEADDED) {   /* port: pads 2 and 3 */
+        } else if (ev.type == SDL_EVENT_GAMEPAD_ADDED) {   /* port: pads 2 and 3 */
             if (!pad2)
                 pad2 = open_controller_except2(pad, pad3);
             else if (!pad3)
                 pad3 = open_controller_except2(pad, pad2);
             pads_changed();
-        } else if (ev.type == SDL_CONTROLLERDEVICEREMOVED) {
+        } else if (ev.type == SDL_EVENT_GAMEPAD_REMOVED) {
             pads_changed();   /* port: before the pads move up */
             rumble_out_stop_all();   /* port: every pad still; the next frame reassigns them */
-            if (gyro_pad && !SDL_GameControllerGetAttached(gyro_pad))
+            if (gyro_pad && !SDL_GamepadConnected(gyro_pad))
                 gyro_pad = NULL;
-            SDL_GameController **all[3] = {&pad, &pad2, &pad3};
+            SDL_Gamepad **all[3] = {&pad, &pad2, &pad3};
             for (int k = 0; k < 3; k++)
-                if (*all[k] && !SDL_GameControllerGetAttached(*all[k])) {
-                    SDL_GameControllerClose(*all[k]);
+                if (*all[k] && !SDL_GamepadConnected(*all[k])) {
+                    SDL_CloseGamepad(*all[k]);
                     *all[k] = NULL;
                 }
             if (!pad) {   /* port: the next one takes over pad 1 */
@@ -2169,13 +2184,13 @@ static void poll_input(long f)
         }
     }
     {   /* port: back buttons / grips -> frontend actions, on any pad */
-        SDL_GameController *all[3] = {pad, pad2, pad3};
+        SDL_Gamepad *all[3] = {pad, pad2, pad3};
         for (int k = 0; k < 3; k++)
             if (all[k])
                 binder_update(&pad_binder[k], bindings_current(), pad_button, all[k]);
     }
     if (cursor_shown && SDL_GetTicks() - mouse_moved_at > CURSOR_IDLE_MS) {
-        SDL_ShowCursor(SDL_DISABLE);   /* port: hidden while the mouse is still */
+        SDL_HideCursor();   /* port: hidden while the mouse is still */
         cursor_shown = 0;
     }
     if (ui_is_open())
@@ -2183,8 +2198,8 @@ static void poll_input(long f)
     if (gyro_on && hd2d_mode)   /* port: off by default */
         gyro_frame();
     coop_update();   /* port */
-    SDL_GameController *p1 = pad, *p2 = coop_players > 1 ? pad2 : NULL;
-    SDL_GameController *p3 = coop_players > 2 ? pad3 : NULL;
+    SDL_Gamepad *p1 = pad, *p2 = coop_players > 1 ? pad2 : NULL;
+    SDL_Gamepad *p3 = coop_players > 2 ? pad3 : NULL;
     uint16_t buttons = input_keyboard(keys.held);
     live_buttons2 = p2 ? input_controller(pad_button, pad_axis, p2) : 0;   /* port: co-op */
     live_buttons3 = p3 ? input_controller(pad_button, pad_axis, p3) : 0;
@@ -2262,6 +2277,51 @@ static void music_frame(long f)
     sched_set_voice_mute(music_replacing() ? 0xFF : 0, h ? h->sfx_voices_aram : -1);
 }
 
+/* ---- the sound queue: an SDL_AudioStream in push mode ----
+   Its input queue, not what the device has buffered beyond it, is what
+   the rate control holds and what an underrun means here. */
+static struct {
+    int64_t submitted, cleared;   /* sample frames given to SDL; thrown away by a restart */
+    long errors;                  /* SDL calls that failed */
+    int started;                  /* playback began at least once */
+} astat;
+
+static int audio_did(int ok, const char *what)
+{
+    if (!ok && ++astat.errors <= 5)
+        fprintf(stderr, "ct_sdl: audio: %s: %s\n", what, SDL_GetError());
+    return ok;
+}
+
+/* Sample frames in the queue; -1: SDL doesn't say (counted). */
+static int audio_queued(void)
+{
+    int n = SDL_GetAudioStreamQueued(audio);
+    return audio_did(n >= 0, "queue level") ? n / 4 : -1;
+}
+
+static int audio_run(int on)
+{
+    return audio_did(on ? SDL_ResumeAudioStreamDevice(audio) : SDL_PauseAudioStreamDevice(audio),
+                     on ? "resume" : "pause");
+}
+
+/* Opened paused; queue_audio starts it. None: the game runs silent. */
+static void audio_open(void)
+{
+    SDL_AudioSpec want = {SDL_AUDIO_S16, 2, RATE}, have;
+    audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &want, NULL, NULL);
+    if (!audio) {
+        fprintf(stderr, "ct_sdl: no audio: %s\n", SDL_GetError());
+        return;
+    }
+    int frames = 0;
+    if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(audio), &have, &frames))
+        fprintf(stderr, "ct_sdl: audio: %s, %d Hz %s, %d channels, %d-frame buffer (asked %d)\n",
+                SDL_GetCurrentAudioDriver(), have.freq, SDL_GetAudioFormatName(have.format),
+                have.channels, frames, AUDIO_BUFFER);
+}
+
 /* This frame's DSP output through the resampler into the SDL queue, with
    rate control toward AUDIO_TARGET. */
 static void queue_audio(long f)
@@ -2271,7 +2331,9 @@ static void queue_audio(long f)
     rumble_frame(f, in, n_in, SCHED_AUDIO_HZ);   /* port: simulated rumble: the frame's events */
     if (!audio || qol_audio_muted() || timectl_audio_muted())
         return;   /* port: QOL fast-forward, slow motion, rewind and a stepped frame drop the sound */
-    unsigned level = SDL_GetQueuedAudioSize(audio) / 4;
+    int level = audio_queued();
+    if (level < 0)
+        return;
     if (playing && !level)
         audio_underruns++;
     level_avg += 0.05 * (level - level_avg);
@@ -2281,8 +2343,9 @@ static void queue_audio(long f)
     if (n_out > 0)
         music_mix(out, n_out);   /* port: audio packs */
     if (log_audio)
-        fprintf(stderr, "ct_sdl: frame %ld audio queued %u avg %.0f rate x%.4f in %d out %d%s\n",
-                f, level, level_avg, adjust, n_in, n_out, playing && !level ? " UNDERRUN" : "");
+        fprintf(stderr, "ct_sdl: frame %ld audio queued %d avg %.0f rate x%.4f in %d out %d t %llu%s\n",
+                f, level, level_avg, adjust, n_in, n_out,
+                (unsigned long long)(SDL_GetTicksNS() / 1000), playing && !level ? " UNDERRUN" : "");
     /* port: the volume, and silence in the background (mute_unfocused):
        the samples are scaled, not dropped, so the queue and its rate
        control carry on as before. */
@@ -2292,12 +2355,10 @@ static void queue_audio(long f)
             out[k] = (int16_t)(out[k] * vol / 100);
     if (level > 4 * AUDIO_TARGET)
         audio_dropped++;   /* far ahead (--fast, or the device stalled) */
-    else if (n_out > 0)
-        SDL_QueueAudio(audio, out, (uint32_t)n_out * 4);
-    if (!playing && SDL_GetQueuedAudioSize(audio) / 4 >= AUDIO_TARGET) {
-        SDL_PauseAudioDevice(audio, 0);
-        playing = 1;
-    }
+    else if (n_out > 0 && audio_did(SDL_PutAudioStreamData(audio, out, n_out * 4), "queue"))
+        astat.submitted += n_out;
+    if (!playing && audio_queued() >= AUDIO_TARGET && audio_run(1))
+        playing = astat.started = 1;
 }
 
 /* port: sleep until the performance counter reaches t. SDL_Delay counts
@@ -2309,7 +2370,7 @@ static void sleep_until(uint64_t t)
     if (now >= t)
         return;
     uint64_t ns = (t - now) * 1000000000ull / perf_freq;
-#if defined(__unix__) || defined(__APPLE__)
+#if defined(__unix__) || defined(SDL_PLATFORM_APPLE)
     struct timespec ts = {(time_t)(ns / 1000000000ull), (long)(ns % 1000000000ull)};
     while (nanosleep(&ts, &ts))
         ;
@@ -2323,7 +2384,7 @@ static void set_vsync(int on)
     if (hd2d_mode)
         SDL_GL_SetSwapInterval(on);
     else if (ren)
-        SDL_RenderSetVSync(ren, on);
+        SDL_SetRenderVSync(ren, on);
 }
 
 /* port: one frame edge's interval into the statistics; a vsync that
@@ -2371,10 +2432,8 @@ static void pace_frame(void)
 /* port: vsync or the timer (--pacing), once the window is open. */
 static void choose_pacing(void)
 {
-    SDL_DisplayMode m = {0};
-    int idx = win ? SDL_GetWindowDisplayIndex(win) : -1;
-    if (idx < 0 || SDL_GetCurrentDisplayMode(idx, &m))
-        m.refresh_rate = 0;
+    SDL_DisplayID id = win ? SDL_GetDisplayForWindow(win) : 0;
+    const SDL_DisplayMode *m = id ? SDL_GetCurrentDisplayMode(id) : NULL;
     /* auto is the timer for now: vsync (--pacing vsync) loses a frame for
        every missed refresh and catches up only through the sound queue
        check in on_frame, and it is not yet measured on a real Game Mode
@@ -2382,12 +2441,12 @@ static void choose_pacing(void)
     int want = !fast && pace_opt == PACE_VSYNC;
     int ok = 0;
     if (want)
-        ok = hd2d_mode ? !SDL_GL_SetSwapInterval(1) : ren && !SDL_RenderSetVSync(ren, 1);
+        ok = hd2d_mode ? SDL_GL_SetSwapInterval(1) : ren && SDL_SetRenderVSync(ren, 1);
     pace_vsync = ok;
     if (!ok)
         set_vsync(0);
-    fprintf(stderr, "ct_sdl: display %dx%d at %d Hz: pacing by %s%s\n", m.w, m.h,
-            m.refresh_rate, ok ? "vsync" : "the 60.0988 Hz timer",
+    fprintf(stderr, "ct_sdl: display %dx%d at %g Hz: pacing by %s%s\n", m ? m->w : 0, m ? m->h : 0,
+            m ? m->refresh_rate : 0.0, ok ? "vsync" : "the 60.0988 Hz timer",
             want && !ok ? " (vsync unavailable)" : "");
 }
 
@@ -2459,24 +2518,25 @@ static int glyphs_parse(const char *s)
 static int mt_pos, mt_wait, mt_idle;
 static int mt_up_button = -1, mt_up_mouse, mt_up_touch;
 static float mt_touch_x, mt_touch_y;
-static int mt_mouse_x, mt_mouse_y;
+static float mt_mouse_x, mt_mouse_y;
+#define NO_PAD ((SDL_JoystickID)-2)   /* made-up controller events: no real pad's */
 
 /* The left mouse button at (x, y) in window pixels (down), or let go where it was. */
 static void push_mouse(int x, int y, int down)
 {
     SDL_Event e;
     if (down) {
-        mt_mouse_x = x, mt_mouse_y = y;
+        mt_mouse_x = (float)x, mt_mouse_y = (float)y;
         memset(&e, 0, sizeof e);
-        e.type = SDL_MOUSEMOTION;
-        e.motion.x = x, e.motion.y = y;
+        e.type = SDL_EVENT_MOUSE_MOTION;
+        e.motion.x = mt_mouse_x, e.motion.y = mt_mouse_y;
         e.motion.windowID = SDL_GetWindowID(win);
         SDL_PushEvent(&e);
     }
     memset(&e, 0, sizeof e);
-    e.type = down ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
+    e.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
     e.button.button = SDL_BUTTON_LEFT;
-    e.button.state = down ? SDL_PRESSED : SDL_RELEASED;
+    e.button.down = down != 0;
     e.button.clicks = 1;
     e.button.x = mt_mouse_x, e.button.y = mt_mouse_y;
     e.button.windowID = SDL_GetWindowID(win);
@@ -2513,13 +2573,13 @@ static int menu_test_load(const char *path)
         else if (!strcmp(cmd, "touch") && got == 3)
             e->kind = MT_TOUCH, e->a = atoi(arg), snprintf(e->path, sizeof e->path, "%d", v);
         else if (!strcmp(cmd, "button") && got >= 2 &&
-                 (e->a = SDL_GameControllerGetButtonFromString(arg)) != SDL_CONTROLLER_BUTTON_INVALID)
+                 (e->a = SDL_GetGamepadButtonFromString(arg)) != SDL_GAMEPAD_BUTTON_INVALID)
             e->kind = MT_BUTTON;
         else if (!strcmp(cmd, "key") && got >= 2 &&
                  (e->a = SDL_GetScancodeFromName(arg)) != SDL_SCANCODE_UNKNOWN)
             e->kind = MT_KEY;
         else if (!strcmp(cmd, "axis") && got == 3 &&
-                 (e->a = SDL_GameControllerGetAxisFromString(arg)) != SDL_CONTROLLER_AXIS_INVALID)
+                 (e->a = SDL_GetGamepadAxisFromString(arg)) != SDL_GAMEPAD_AXIS_INVALID)
             e->kind = MT_AXIS, snprintf(e->path, sizeof e->path, "%d", v);
         else if (!strcmp(cmd, "wait") && got >= 2)
             e->kind = MT_WAIT, e->a = atoi(arg);
@@ -2544,10 +2604,10 @@ static void push_button(int button, int down)
 {
     SDL_Event e;
     memset(&e, 0, sizeof e);
-    e.type = down ? SDL_CONTROLLERBUTTONDOWN : SDL_CONTROLLERBUTTONUP;
-    e.cbutton.which = -2;   /* no real pad */
-    e.cbutton.button = (uint8_t)button;
-    e.cbutton.state = down ? SDL_PRESSED : SDL_RELEASED;
+    e.type = down ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP;
+    e.gbutton.which = NO_PAD;
+    e.gbutton.button = (uint8_t)button;
+    e.gbutton.down = down != 0;
     SDL_PushEvent(&e);
 }
 
@@ -2555,10 +2615,10 @@ static void push_key(SDL_Scancode sc, int down)
 {
     SDL_Event e;
     memset(&e, 0, sizeof e);
-    e.type = down ? SDL_KEYDOWN : SDL_KEYUP;
-    e.key.state = down ? SDL_PRESSED : SDL_RELEASED;
-    e.key.keysym.scancode = sc;
-    e.key.keysym.sym = SDL_GetKeyFromScancode(sc);
+    e.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+    e.key.down = down != 0;
+    e.key.scancode = sc;
+    e.key.key = SDL_GetKeyFromScancode(sc, SDL_KMOD_NONE, true);
     SDL_PushEvent(&e);
 }
 
@@ -2588,8 +2648,8 @@ static void menu_test_tick(void)
     if (mt_up_touch) {
         SDL_Event e;
         memset(&e, 0, sizeof e);
-        e.type = SDL_FINGERUP;
-        e.tfinger.touchId = 1, e.tfinger.fingerId = 777;
+        e.type = SDL_EVENT_FINGER_UP;
+        e.tfinger.touchID = 1, e.tfinger.fingerID = 777;
         e.tfinger.x = mt_touch_x, e.tfinger.y = mt_touch_y;
         SDL_PushEvent(&e);
         mt_up_touch = 0;
@@ -2615,10 +2675,10 @@ static void menu_test_tick(void)
     case MT_AXIS: {
         SDL_Event ev;
         memset(&ev, 0, sizeof ev);
-        ev.type = SDL_CONTROLLERAXISMOTION;
-        ev.caxis.which = -2;
-        ev.caxis.axis = (uint8_t)e->a;
-        ev.caxis.value = (int16_t)atoi(e->path);
+        ev.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
+        ev.gaxis.which = NO_PAD;
+        ev.gaxis.axis = (uint8_t)e->a;
+        ev.gaxis.value = (int16_t)atoi(e->path);
         SDL_PushEvent(&ev);
         break;
     }
@@ -2629,8 +2689,8 @@ static void menu_test_tick(void)
     case MT_TOUCH: {
         SDL_Event ev;
         memset(&ev, 0, sizeof ev);
-        ev.type = SDL_FINGERDOWN;
-        ev.tfinger.touchId = 1, ev.tfinger.fingerId = 777;
+        ev.type = SDL_EVENT_FINGER_DOWN;
+        ev.tfinger.touchID = 1, ev.tfinger.fingerID = 777;
         ev.tfinger.x = mt_touch_x = e->a / 1000.0f;
         ev.tfinger.y = mt_touch_y = atoi(e->path) / 1000.0f;
         SDL_PushEvent(&ev);
@@ -2655,7 +2715,7 @@ static void menu_run(long f)
     int loaded = 0;
     fprintf(stderr, "ct_sdl: frame %ld: %s open\n", f, quickmenu_is_open() ? "quick menu" : "menu");
     if (audio)
-        SDL_PauseAudioDevice(audio, 1);
+        audio_run(0);
     bindings_keys_release();   /* fast-forward and the like: not held through it */
     qol_ffwd_set(0);
     uint64_t last = SDL_GetPerformanceCounter();
@@ -2689,7 +2749,7 @@ static void menu_run(long f)
     fprintf(stderr, "ct_sdl: frame %ld: menu closed after %ld ticks; frame count %ld (was %ld)%s\n",
             f, ticks, sched_frame_count(), frames_at, loaded ? ", a state loaded" : "");
     if (audio && playing)
-        SDL_PauseAudioDevice(audio, 0);
+        audio_run(1);
     menu_hold_mask = 1;
     next_frame = SDL_GetPerformanceCounter();   /* the frame timer starts over */
     pace.last = 0;
@@ -2744,14 +2804,14 @@ static void on_frame(long f)
     music_frame(f);   /* port: audio packs */
     queue_audio(f);
     {   /* port: simulated rumble on the pads in play; none while fast-forwarding */
-        SDL_GameController *const pads[RUMBLE_PADS] = {
+        SDL_Gamepad *const pads[RUMBLE_PADS] = {
             pad, coop_players > 1 ? pad2 : NULL, coop_players > 2 ? pad3 : NULL, NULL};
         rumble_out_set_pads(pads);
         rumble_out_frame(SDL_GetTicks(), timectl_pace_pct(qol_speed()) != 100 || qol_paused() ||
                                              ui_is_open() || timectl_rewinding());
         if (f == rumble_test_at) {
             fprintf(stderr, "ct_sdl: frame %ld: rumble test pulse (pad 1: %s)\n", f,
-                    pad ? SDL_GameControllerName(pad) : "none");
+                    pad ? SDL_GetGamepadName(pad) : "none");
             rumble_out_test(SDL_GetTicks());
         }
     }
@@ -2759,8 +2819,8 @@ static void on_frame(long f)
         /* port: a frame that missed its refresh is lost under vsync, and the
            sound queue drains by a frame each time: when it runs low, stop
            waiting for vsync until the queue is back near its target. */
-        unsigned lvl = SDL_GetQueuedAudioSize(audio) / 4;
-        if (!pace_catchup && lvl < 2 * AUDIO_BUFFER) {   /* two device buffers from empty */
+        int lvl = audio_queued();
+        if (!pace_catchup && lvl >= 0 && lvl < 2 * AUDIO_BUFFER) {   /* two device buffers from empty */
             pace_catchup = 1;
             pace_catchups++;
             set_vsync(0);
@@ -2811,7 +2871,7 @@ static void on_frame(long f)
             static ct_text txt;
             int ww = 0, wh = 0;
             if (win)
-                SDL_GL_GetDrawableSize(win, &ww, &wh);
+                SDL_GetWindowSizeInPixels(win, &ww, &wh);
             wh = wh > shot_h ? wh : shot_h;
             int scale = (wh + SCHED_HEIGHT - 1) / SCHED_HEIGHT;
             const sched_ppu_state *ps = sched_ppu_state_get();
@@ -2878,6 +2938,35 @@ static int script_reset(long frame)
     return replay_reset(&script, frame);
 }
 
+static SDL_Window *create_window(const char *title, int x, int y, int w, int h, SDL_WindowFlags flags)
+{
+    SDL_PropertiesID p = SDL_CreateProperties();
+    SDL_SetStringProperty(p, SDL_PROP_WINDOW_CREATE_TITLE_STRING, title);
+    SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_X_NUMBER, x);
+    SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_Y_NUMBER, y);
+    SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, w);
+    SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, h);
+    SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, (Sint64)flags);
+    SDL_Window *made = SDL_CreateWindowWithProperties(p);
+    SDL_DestroyProperties(p);
+    return made;
+}
+
+/* A 256x224 picture's texture. SDL 3 would blend it and smooth it: the
+   PPU leaves 0 in the alpha byte (blended, it is invisible), and the
+   pixels stay sharp. */
+static SDL_Texture *picture_texture(void)
+{
+    SDL_Texture *t = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
+                                       SCHED_WIDTH, SCHED_HEIGHT);
+    if (t && (!SDL_SetTextureBlendMode(t, SDL_BLENDMODE_NONE) ||
+              !SDL_SetTextureScaleMode(t, SDL_SCALEMODE_NEAREST))) {
+        SDL_DestroyTexture(t);
+        t = NULL;
+    }
+    return t;
+}
+
 /* port: the window, plain or HD-2D (moved out of main so the first-run
    screens can open it before the ROM is known). Returns 0, or 1 with the
    reason set. */
@@ -2899,8 +2988,8 @@ static int open_window(const char *title, int scale, int fullscreen)
             wy = wst.y;
         }
     }
-    Uint32 wflags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI |
-                    (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+    SDL_WindowFlags wflags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
+                             (fullscreen ? SDL_WINDOW_FULLSCREEN : 0);
     if (hd2d_mode) {
         /* OpenGL 3.3 core, else OpenGL ES 3.0. */
         static const struct { int profile, major, minor, gles; } want_gl[] = {
@@ -2916,11 +3005,10 @@ static int open_window(const char *title, int scale, int fullscreen)
             SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, want_gl[k].major);
             SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, want_gl[k].minor);
             SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-            win = SDL_CreateWindow(title, wx, wy, ww, wh,
-                                   wflags | SDL_WINDOW_OPENGL);
+            win = create_window(title, wx, wy, ww, wh, wflags | SDL_WINDOW_OPENGL);
             glctx = win ? SDL_GL_CreateContext(win) : NULL;
             if (glctx && hd2d_init(want_gl[k].gles)) {
-                SDL_GL_DeleteContext(glctx);
+                SDL_GL_DestroyContext(glctx);
                 glctx = NULL;
             }
             if (glctx)
@@ -2949,16 +3037,12 @@ static int open_window(const char *title, int scale, int fullscreen)
             fprintf(stderr, "ct_sdl: hd2d preset deck (Steam Deck default)\n");
         }
     } else {
-        win = SDL_CreateWindow(title, wx, wy, ww, wh, wflags);
-        ren = win ? SDL_CreateRenderer(win, -1, 0) : NULL;
+        win = create_window(title, wx, wy, ww, wh, wflags);
+        ren = win ? SDL_CreateRenderer(win, NULL) : NULL;
         if (win && !ren)
-            ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
-        tex = ren ? SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888,
-                                                   SDL_TEXTUREACCESS_STREAMING, SCHED_WIDTH,
-                                                   SCHED_HEIGHT) : NULL;
-        tex2 = ren ? SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888,   /* port: split */
-                                       SDL_TEXTUREACCESS_STREAMING, SCHED_WIDTH, SCHED_HEIGHT)
-                   : NULL;
+            ren = SDL_CreateRenderer(win, SDL_SOFTWARE_RENDERER);
+        tex = ren ? picture_texture() : NULL;
+        tex2 = ren ? picture_texture() : NULL;   /* port: split */
         if (!tex) {
             fprintf(stderr, "ct_sdl: window: %s\n", SDL_GetError());
             set_exit_reason("window or renderer creation failed");
@@ -2967,7 +3051,8 @@ static int open_window(const char *title, int scale, int fullscreen)
         /* port: integer scaling is done by present_plain (touch.h) */
     }
     if (game_mode)   /* port: nothing to point at on a handheld */
-        SDL_ShowCursor(SDL_DISABLE);
+        SDL_HideCursor();
+    SDL_SyncWindow(win);   /* fullscreen, size and place as the desktop gave them */
     wst_track();
     wst.w0 = wst.w, wst.h0 = wst.h, wst.x0 = wst.x, wst.y0 = wst.y;
     wst.fs0 = SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN ? 1 : 0;
@@ -2976,11 +3061,15 @@ static int open_window(const char *title, int scale, int fullscreen)
     {
         int w = 0, h = 0;
         if (hd2d_mode)
-            SDL_GL_GetDrawableSize(win, &w, &h);
+            SDL_GetWindowSizeInPixels(win, &w, &h);
         else
-            SDL_GetRendererOutputSize(ren, &w, &h);
+            SDL_GetCurrentRenderOutputSize(ren, &w, &h);
         fprintf(stderr, "ct_sdl: window %dx%d%s\n", w, h,
                 SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN ? ", fullscreen" : "");
+        int v = SDL_GetVersion();
+        fprintf(stderr, "ct_sdl: SDL %d.%d.%d, video %s, %s\n", SDL_VERSIONNUM_MAJOR(v),
+                SDL_VERSIONNUM_MINOR(v), SDL_VERSIONNUM_MICRO(v), SDL_GetCurrentVideoDriver(),
+                hd2d_mode ? "HD-2D" : SDL_GetRendererName(ren));
     }
     choose_pacing();
     {   /* port: the menu draws over this window (set up when first opened) */
@@ -3004,7 +3093,7 @@ static void present_status(const uint8_t *bgrx)
 {
     if (hd2d_mode) {
         int w, h;
-        SDL_GL_GetDrawableSize(win, &w, &h);
+        SDL_GetWindowSizeInPixels(win, &w, &h);
         hd2d_set_scene(NULL);
         hd2d_render(bgrx, status_layers, NULL, NULL, NULL, w, h, 0);
         SDL_GL_SwapWindow(win);
@@ -3088,8 +3177,10 @@ static void qol_audio_restart(void)
 {
     if (!audio)
         return;
-    SDL_PauseAudioDevice(audio, 1);
-    SDL_ClearQueuedAudio(audio);
+    audio_run(0);
+    int left = audio_queued();
+    if (audio_did(SDL_ClearAudioStream(audio), "clear") && left > 0)
+        astat.cleared += left;
     playing = 0;   /* playback starts again once the queue is back at its target */
     level_avg = AUDIO_TARGET;
     rs_init(&rs, SCHED_AUDIO_HZ, RATE);
@@ -3111,11 +3202,11 @@ static int qol_shot(const char *path)
 {
     int w, h;
     if (!hd2d_mode) {
-        SDL_GetRendererOutputSize(ren, &w, &h);
+        SDL_GetCurrentRenderOutputSize(ren, &w, &h);
         SDL_UpdateTexture(tex, NULL, turn_tag(sched_frame()), SCHED_WIDTH * 4);
         return qol_plain_shot(ren, tex, w, h, path);
     }
-    SDL_GL_GetDrawableSize(win, &w, &h);
+    SDL_GetWindowSizeInPixels(win, &w, &h);
     int sw = shot_w, sh = shot_h;
     shot_w = w, shot_h = h;
     int ok = write_shot(path, sched_frame(), sched_layers(), sched_behind(),
@@ -3437,7 +3528,7 @@ int main(int argc, char **argv)
                             "--interp-only\n");
             return 2;
         }
-        if (SDL_Init(SDL_INIT_EVENTS)) {
+        if (!SDL_Init(SDL_INIT_EVENTS)) {
             fprintf(stderr, "ct_sdl: SDL_Init: %s\n", SDL_GetError());
             set_exit_reason("SDL_Init failed");
             return 1;
@@ -3451,7 +3542,13 @@ int main(int argc, char **argv)
     }
 #endif
     input_sdl_hints(steam_hidapi);   /* port: Deck / Steam Controller back buttons */
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER)) {
+    {   /* the device's buffer: SDL 3 takes it as a hint (its own pick, 1024
+           frames, drains the dummy driver faster than the rate control follows) */
+        char n[16];
+        snprintf(n, sizeof n, "%d", AUDIO_BUFFER);
+        SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, n);
+    }
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
         fprintf(stderr, "ct_sdl: SDL_Init: %s\n", SDL_GetError());
         set_exit_reason("SDL_Init failed");
         return 1;
@@ -3521,7 +3618,7 @@ int main(int argc, char **argv)
         /* port: the driver's first-draw work now, not on frame 1 with
            audio playing. */
         int ww, wh;
-        SDL_GL_GetDrawableSize(win, &ww, &wh);
+        SDL_GetWindowSizeInPixels(win, &ww, &wh);
         uint64_t tw = SDL_GetPerformanceCounter();
         hd2d_warmup(ww, wh);
         fprintf(stderr, "ct_sdl: hd2d warm-up %dx%d: %.1f ms\n", ww, wh,
@@ -3539,29 +3636,22 @@ int main(int argc, char **argv)
             settings_save();   /* port: remember the packs */
     }
 
-    SDL_AudioSpec want = {0}, have;
-    want.freq = RATE;
-    want.format = AUDIO_S16SYS;
-    want.channels = 2;
-    want.samples = AUDIO_BUFFER;
-    audio = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
-    if (!audio)
-        fprintf(stderr, "ct_sdl: no audio: %s\n", SDL_GetError());
+    audio_open();
     rs_init(&rs, SCHED_AUDIO_HZ, RATE);
     music_set_rate(RATE);   /* port: audio packs mix at the output rate */
     print_controllers();
     pad = open_controller();
     if (pad)
-        fprintf(stderr, "ct_sdl: using \"%s\" on pad 1\n", SDL_GameControllerName(pad));
+        fprintf(stderr, "ct_sdl: using \"%s\" on pad 1\n", SDL_GetGamepadName(pad));
     if (sched_views() > 1 && hd2d_mode)
         fprintf(stderr, "ct_sdl: --coop-split: the split screen is drawn by the plain "
                         "picture only (--no-hd2d); HD-2D keeps one view\n");
     pad2 = open_controller_except2(pad, NULL);   /* port: co-op */
     pad3 = open_controller_except2(pad, pad2);
     if (pad2)
-        fprintf(stderr, "ct_sdl: second controller \"%s\"\n", SDL_GameControllerName(pad2));
+        fprintf(stderr, "ct_sdl: second controller \"%s\"\n", SDL_GetGamepadName(pad2));
     if (pad3)
-        fprintf(stderr, "ct_sdl: third controller \"%s\"\n", SDL_GameControllerName(pad3));
+        fprintf(stderr, "ct_sdl: third controller \"%s\"\n", SDL_GetGamepadName(pad3));
     coop_update();
     /* port: frontend actions (actions.h): stubs say so on screen until
        something implements them; the menu shows what the buttons do. */
@@ -3696,21 +3786,21 @@ int main(int argc, char **argv)
     rumble_out_stop_all();   /* port: simulated rumble: every motor off */
     hid_deck_close();        /* (the InputPlumber pad's motors too) */
     if (pad)
-        SDL_GameControllerClose(pad);
+        SDL_CloseGamepad(pad);
     if (pad2)
-        SDL_GameControllerClose(pad2);
+        SDL_CloseGamepad(pad2);
     if (pad3)
-        SDL_GameControllerClose(pad3);
+        SDL_CloseGamepad(pad3);
     if (tex2)
         SDL_DestroyTexture(tex2);
     menu_shutdown();      /* port: before the renderer or GL context goes */
     osd_sdl_shutdown();   /* port */
     if (audio)
-        SDL_CloseAudioDevice(audio);
+        SDL_DestroyAudioStream(audio);   /* and its device */
     if (glctx) {
         touch_gl_shutdown();   /* port */
         hd2d_shutdown();
-        SDL_GL_DeleteContext(glctx);
+        SDL_GL_DestroyContext(glctx);
     }
     SDL_Quit();
     if (require_no_underrun && audio_underruns)
