@@ -1,0 +1,12 @@
+// SPDX-FileCopyrightText: 2026 jerbanpls
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// SDL_GPU backend (hd2d_gpu.c): one triangle covering the viewport.
+// gl_FragCoord has its origin at the top left, so nothing is flipped.
+#version 450
+
+void main()
+{
+    vec2 p = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}

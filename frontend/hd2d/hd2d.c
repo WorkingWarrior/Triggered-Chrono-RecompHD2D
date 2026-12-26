@@ -38,6 +38,7 @@
 
 #include <SDL3/SDL.h>
 
+#include "hd2d_frame.h"
 #include "hd2d_shaders.h"   /* generated: tools/embed_text.py */
 #include "osd_text.h"   /* port: the message mask, with glyphs */
 #include "scene3d.h"
@@ -2433,6 +2434,66 @@ static int s3d_render(const ct_scene *sc, const settings *s, int pw, int ph, int
     return 0;
 }
 
+/* The frame's analysis, eased across frames (dark_amt, field_amt, focus_y):
+   the UI's z level, and how much of the scene effects applies. */
+static float scene_update(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st,
+                          int *ui_z)
+{
+    float ui_frac, field_frac, focus_target, mean_luma;
+    analyze(bgrx, layers, st, ui_z, &ui_frac, &field_frac, &focus_target, &mean_luma);
+    /* Point lights matter in the dark: full below 0.18 mean brightness,
+       gone above 0.42 (daylight). */
+    float dark_target = mean_luma < 0.18f ? 1.0f : mean_luma > 0.42f ? 0.0f
+                                                 : (0.42f - mean_luma) / 0.24f;
+    dark_amt += (dark_target - dark_amt) * 0.1f;
+    g.focus_y += (focus_target - g.focus_y) * 0.08f;
+    /* Menus and full-screen text: ease the scene effects off. */
+    float scene_amt = ui_frac > 0.3f ? 0.0f : ui_frac > 0.15f ? (0.3f - ui_frac) / 0.15f : 1.0f;
+    if (st && st->mode == 7)
+        *ui_z = -1;
+    /* Tilt-shift only where there is a scene to look down on: none on
+       title cards and black-backed screens, full from 45% ground up. */
+    float field_target = field_frac < 0.2f ? 0.0f : field_frac > 0.45f ? 1.0f
+                                                   : (field_frac - 0.2f) / 0.25f;
+    field_amt += (field_target - field_amt) * 0.1f;
+    return scene_amt;
+}
+
+/* For another backend (hd2d_frame.h): as hd2d_render works it out. */
+void hd2d_frame_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st,
+                      int ow, int oh, int offscreen, hd2d_frame *f)
+{
+    const settings *s = &presets[cur_preset];
+    memset(f, 0, sizeof *f);
+    g.frame++;
+    picture_rect(ow, oh, &f->px, &f->py, &f->pw, &f->ph);
+    float a = scene_update(bgrx, layers, st, &f->ui_z);
+    if (!s->effects)
+        a = 0.0f;
+    f->relief = s->relief * a;
+    f->shadow = s->shadow * a;
+    f->ao = s->ao * a;
+    f->rim = s->rim * a;
+    f->haze = s->haze * a;
+    f->exposure = s->exposure;
+    f->saturation = s->saturation;
+    f->contrast = s->contrast;
+    f->vignette = s->vignette;
+    f->grain = s->grain;
+    f->split = s->split;
+    f->effects = s->effects;
+    f->debug = debug_view;
+    f->time = (float)(g.frame % 997) / 997.0f;
+    if (g.osd_frames > 0) {
+        if (g.osd_dirty)
+            f->osd_text = g.osd_text;
+        g.osd_dirty = 0;
+        f->osd_alpha = g.osd_frames < 20 ? g.osd_frames / 20.0f : 1.0f;
+        if (!offscreen)
+            g.osd_frames--;
+    }
+}
+
 void hd2d_render(const uint8_t *bgrx, const uint8_t *layers, const uint8_t *behind,
                  const uint8_t *behind_layers, const sched_ppu_state *st, int ow, int oh,
                  int offscreen)
@@ -2456,24 +2517,8 @@ void hd2d_render(const uint8_t *bgrx, const uint8_t *layers, const uint8_t *behi
     g.frame++;
 
     int ui_z;
-    float ui_frac, field_frac, focus_target, mean_luma;
-    analyze(bgrx, layers, st, &ui_z, &ui_frac, &field_frac, &focus_target, &mean_luma);
+    float scene_amt = scene_update(bgrx, layers, st, &ui_z);
     prof.analyze_ms[prof.slot] = ms_since(tc);
-    /* Point lights matter in the dark: full below 0.18 mean brightness,
-       gone above 0.42 (daylight). */
-    float dark_target = mean_luma < 0.18f ? 1.0f : mean_luma > 0.42f ? 0.0f
-                                                 : (0.42f - mean_luma) / 0.24f;
-    dark_amt += (dark_target - dark_amt) * 0.1f;
-    g.focus_y += (focus_target - g.focus_y) * 0.08f;
-    /* Menus and full-screen text: ease the scene effects off. */
-    float scene_amt = ui_frac > 0.3f ? 0.0f : ui_frac > 0.15f ? (0.3f - ui_frac) / 0.15f : 1.0f;
-    if (st && st->mode == 7)
-        ui_z = -1;
-    /* Tilt-shift only where there is a scene to look down on: none on
-       title cards and black-backed screens, full from 45% ground up. */
-    float field_target = field_frac < 0.2f ? 0.0f : field_frac > 0.45f ? 1.0f
-                                                   : (field_frac - 0.2f) / 0.25f;
-    field_amt += (field_target - field_amt) * 0.1f;
 
     p_glDisable(GL_DEPTH_TEST);
     p_glDisable(GL_BLEND);

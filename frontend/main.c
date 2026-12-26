@@ -199,6 +199,7 @@
 #include "firstrun.h" /* port: engine-only first run */
 #endif
 #include "hd2d/hd2d.h"
+#include "hd2d/hd2d_gpu.h"
 #include "hwlog.h"
 #include "input.h"
 #include "interp.h"
@@ -537,6 +538,12 @@ static int no_pad_hint;   /* port: scripted / dumping runs: no "No controller" m
 static SDL_Window *win;
 static SDL_GLContext glctx;
 static int hd2d_mode, log_gpu, gl_es;   /* gl_es: the context is OpenGL ES (port: menu) */
+/* --hd2d-backend: HD-2D through SDL_GPU (hd2d_gpu.h, a prototype) instead of
+   OpenGL, the default. No menus, touch overlay, asset pack art or HD text. */
+static int gpu_mode;
+
+/* The PPU's behind G-buffer: only while the look and the backend use it. */
+static int wants_behind(void) { return hd2d_mode && !gpu_mode && hd2d_wants_behind(); }
 static int game_mode, preset_saved, preset_given;   /* port: device.h defaults */
 static quit_combo quitc;                            /* port: View+Menu quits */
 /* port: co-op (--coop): COOP_AUTO is on while two controllers are open. */
@@ -751,7 +758,12 @@ static int write_shot(const char *path, const uint8_t *bgrx, const uint8_t *laye
                       const sched_ppu_state *st)
 {
     int ok;
-    if (hd2d_mode) {
+    if (gpu_mode) {
+        uint8_t *buf = malloc((size_t)shot_w * shot_h * 4);
+        ok = buf && !hd2d_gpu_shot(bgrx, layers, st, shot_w, shot_h, buf) &&
+             !png_write_bgrx(path, buf, shot_w, shot_h);
+        free(buf);
+    } else if (hd2d_mode) {
         uint8_t *buf = malloc((size_t)shot_w * shot_h * 4);
         hd2d_set_scene(st ? scene_now() : NULL);   /* none on the setup screens */
         hd2d_render(bgrx, layers, behind, behind_layers, st, shot_w, shot_h, 1);
@@ -788,6 +800,22 @@ static void take_shots(long f)
             fprintf(stderr, "ct_sdl: frame %ld: %s %s\n", f, ok ? "wrote" : "cannot write", p2);
         }
     }
+}
+
+/* The SDL_GPU backend's present. */
+static void present_gpu(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st)
+{
+    if (window_shot_path && window_shot_frame == (frontend_ready ? sched_frame_count() : -1)) {
+        /* The swapchain can't be read back: the same picture, offscreen. */
+        int sw = shot_w, sh = shot_h;
+        SDL_GetWindowSizeInPixels(win, &shot_w, &shot_h);
+        int ok = write_shot(window_shot_path, bgrx, layers, NULL, NULL, st);
+        fprintf(stderr, "ct_sdl: window: %s %s (%dx%d)\n", ok ? "wrote" : "cannot write",
+                window_shot_path, shot_w, shot_h);
+        shot_w = sw, shot_h = sh;
+        window_shot_path = NULL;
+    }
+    hd2d_gpu_present(bgrx, layers, st);
 }
 
 static void present_hd2d(void)
@@ -1011,7 +1039,7 @@ static int hd2d_key(SDL_Scancode sc)
     }
     if (!hd2d_mode)
         return 0;
-    if (sc == SDL_SCANCODE_F5 && n_pack_names) {   /* port: reload the packs */
+    if (sc == SDL_SCANCODE_F5 && n_pack_names && !gpu_mode) {   /* port: reload the packs */
         int n = packs_reload();
         music_reload();
         packs_upload();
@@ -1178,7 +1206,9 @@ static void menu_action(ct_action a, int down, void *user)
     (void)user;
     if (!down)
         return;
-    if (!menu_ready)
+    if (gpu_mode)
+        osd("Menu: only with the OpenGL backend");
+    else if (!menu_ready)
         osd("Menu: [@quicksave] save  [@quickload] load  [@ffwd] fast-forward");
     else if (menu_is_open())
         menu_close();
@@ -1195,7 +1225,9 @@ static void quickmenu_action(ct_action a, int down, void *user)
     (void)user;
     if (!down)
         return;
-    if (!menu_ready)
+    if (gpu_mode)
+        look_cycle();   /* no menus there: F1 steps through the looks */
+    else if (!menu_ready)
         osd("Quick menu: not available yet");
     else if (menu_is_open())
         menu_close();
@@ -1236,7 +1268,7 @@ static void set_preset(void *u, int v)
     preset_saved = 1;     /* beats the device default */
     qol_preset_chosen();  /* and the battery mode's */
     if (frontend_ready && hd2d_mode)
-        sched_set_behind(hd2d_wants_behind());
+        sched_set_behind(wants_behind());
 }
 static const char *const aspect_labels[HD2D_ASPECTS] = {"4:3", "Pixel 8:7", "Stretch"};
 static int get_aspect(void *u) { (void)u; return hd2d_aspect(); }
@@ -2425,7 +2457,9 @@ static void sleep_until(uint64_t t)
 
 static void set_vsync(int on)
 {
-    if (hd2d_mode)
+    if (gpu_mode)
+        hd2d_gpu_set_vsync(on);
+    else if (hd2d_mode)
         SDL_GL_SetSwapInterval(on);
     else if (ren)
         SDL_SetRenderVSync(ren, on);
@@ -2485,7 +2519,7 @@ static void choose_pacing(void)
     int want = !fast && pace_opt == PACE_VSYNC;
     int ok = 0;
     if (want)
-        ok = hd2d_mode ? SDL_GL_SetSwapInterval(1) : ren && SDL_SetRenderVSync(ren, 1);
+        ok = gpu_mode ? !hd2d_gpu_set_vsync(1) : hd2d_mode ? SDL_GL_SetSwapInterval(1) : ren && SDL_SetRenderVSync(ren, 1);
     pace_vsync = ok;
     if (!ok)
         set_vsync(0);
@@ -2501,7 +2535,9 @@ static void choose_pacing(void)
 /* port: draw this frame (also while paused: QOL). */
 static void present_now(void)
 {
-    if (hd2d_mode)
+    if (gpu_mode)
+        present_gpu(sched_frame(), sched_layers(), sched_ppu_state_get());
+    else if (hd2d_mode)
         present_hd2d();
     else
         present_plain(turn_tag(sched_frame()));   /* port: with the touch overlay, the co-op tag */
@@ -2798,7 +2834,7 @@ static void menu_run(long f)
     next_frame = SDL_GetPerformanceCounter();   /* the frame timer starts over */
     pace.last = 0;
     if (hd2d_mode)   /* a look changed in the menu: the PPU's behind buffer to match */
-        sched_set_behind(hd2d_wants_behind());
+        sched_set_behind(wants_behind());
 }
 
 /* port: rewind (timectl.h): one tick instead of a frame, about 60 a
@@ -2930,7 +2966,7 @@ static void on_frame(long f)
     if (show)
         present_now();
     if (hd2d_mode)   /* The PPU's behind G-buffer only while the look uses it. */
-        sched_set_behind(hd2d_wants_behind());
+        sched_set_behind(wants_behind());
     if (n_shots)
         take_shots(f);
     if (pack_dump)   /* port: new tiles and sprites into the pack */
@@ -3011,6 +3047,16 @@ static SDL_Texture *picture_texture(void)
     return t;
 }
 
+/* port: the Steam Deck's APU gets the lighter look, unless the user saved
+   or asked for one. */
+static void hd2d_deck_default(int deck)
+{
+    if (!deck || preset_saved || preset_given)
+        return;
+    hd2d_set_preset(HD2D_DECK);
+    fprintf(stderr, "ct_sdl: hd2d preset deck (Steam Deck default)\n");
+}
+
 /* port: the window, plain or HD-2D (moved out of main so the first-run
    screens can open it before the ROM is known). Returns 0, or 1 with the
    reason set. */
@@ -3034,7 +3080,25 @@ static int open_window(const char *title, int scale, int fullscreen)
     }
     SDL_WindowFlags wflags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
                              (fullscreen ? SDL_WINDOW_FULLSCREEN : 0);
-    if (hd2d_mode) {
+    if (gpu_mode) {
+        win = create_window(title, wx, wy, ww, wh, wflags);
+        if (!win)
+            fprintf(stderr, "ct_sdl: window: %s\n", SDL_GetError());
+        if (win && !hd2d_gpu_init(win)) {
+            atexit(hd2d_gpu_shutdown);   /* the ways out that skip main's end */
+            fprintf(stderr, "ct_sdl: HD-2D backend: SDL_GPU (%s)\n", hd2d_gpu_describe());
+            hd2d_deck_default(device_kind() == DEVICE_STEAM_DECK);
+        } else {
+            fprintf(stderr, "ct_sdl: SDL_GPU is not usable here: falling back to OpenGL\n");
+            if (win)
+                SDL_DestroyWindow(win);
+            win = NULL;
+            gpu_mode = 0;
+        }
+    }
+    if (gpu_mode) {
+        /* done above */
+    } else if (hd2d_mode) {
         /* OpenGL 3.3 core, else OpenGL ES 3.0. */
         static const struct { int profile, major, minor, gles; } want_gl[] = {
             {SDL_GL_CONTEXT_PROFILE_CORE, 3, 3, 0},
@@ -3069,17 +3133,13 @@ static int open_window(const char *title, int scale, int fullscreen)
             set_exit_reason("HD-2D renderer setup failed");
             return 1;
         }
+        fprintf(stderr, "ct_sdl: HD-2D backend: OpenGL%s\n", gl_es ? " ES 3.0" : " 3.3");
         SDL_GL_SetSwapInterval(0);   /* paced by the frame timer; choose_pacing may change it */
-        /* port: the Steam Deck's APU gets the lighter look, unless the
-           user saved or asked for one. */
         const char *gl = NULL;
         int deck = device_gl_is_deck(&gl) || device_kind() == DEVICE_STEAM_DECK;
         fprintf(stderr, "ct_sdl: GL renderer \"%s\", device \"%s\"%s\n", gl,
                 device_product(), deck ? ": Steam Deck" : "");
-        if (deck && !preset_saved && !preset_given) {
-            hd2d_set_preset(HD2D_DECK);
-            fprintf(stderr, "ct_sdl: hd2d preset deck (Steam Deck default)\n");
-        }
+        hd2d_deck_default(deck);
     } else {
         win = create_window(title, wx, wy, ww, wh, wflags);
         ren = win ? SDL_CreateRenderer(win, NULL) : NULL;
@@ -3116,16 +3176,16 @@ static int open_window(const char *title, int scale, int fullscreen)
                 hd2d_mode ? "HD-2D" : SDL_GetRendererName(ren));
     }
     choose_pacing();
-    {   /* port: the menu draws over this window (set up when first opened) */
+    if (!gpu_mode) {   /* port: the menu draws over this window (set up when first opened) */
         menu_host mh = {win, hd2d_mode ? NULL : ren, gl_es, APP_NAME, CT_VERSION};
         menu_init(&mh);
         static const quickmenu_hooks qh_hooks = {look_cycle, look_enabled, qol_save_slot,
                                                  qol_load_slot};
         quickmenu_set_hooks(&qh_hooks);
         menu_ready = 1;
-        cursor_shown = !game_mode;
-        mouse_moved_at = SDL_GetTicks();
     }
+    cursor_shown = !game_mode;
+    mouse_moved_at = SDL_GetTicks();
     return 0;
 }
 
@@ -3135,7 +3195,9 @@ static uint8_t status_layers[SCHED_WIDTH * SCHED_HEIGHT];
 
 static void present_status(const uint8_t *bgrx)
 {
-    if (hd2d_mode) {
+    if (gpu_mode) {
+        present_gpu(bgrx, status_layers, NULL);
+    } else if (hd2d_mode) {
         int w, h;
         SDL_GetWindowSizeInPixels(win, &w, &h);
         hd2d_set_scene(NULL);
@@ -3168,7 +3230,7 @@ static void usage(FILE *out)
     fprintf(out, "usage: ct_sdl [--scale N] [--frames N] [--dump DIR]\n         "
             "[--needed-hw FILE] [--fast] [--require-render] [--log-input]\n         "
             "[--interp-only] [--record FILE] [--script FILE] [--log-audio] [--music-log] [--hd-font FILE]\n         "
-            "[--require-no-underrun] [--hd2d] [--no-hd2d]\n         "
+            "[--require-no-underrun] [--hd2d] [--no-hd2d] [--hd2d-backend opengl|sdlgpu]\n         "
             "[--preset off|subtle|hd2d|deck|hd2d3d|deck3d] [--render-scale 50-100|auto]\n         "
             "[--sharpen 0-1|auto] [--ao 0-1|auto]\n         "
             "[--aspect 4:3|pixel|stretch] [--debug-view N] [--fullscreen]\n         "
@@ -3418,6 +3480,13 @@ int main(int argc, char **argv)
             hd2d_mode = 1;
         } else if (!strcmp(argv[k], "--no-hd2d")) {   /* port: beats the Game Mode default */
             hd2d_mode = -1;
+        } else if (!strcmp(argv[k], "--hd2d-backend") && k + 1 < argc) {
+            const char *v = argv[++k];
+            if (strcmp(v, "opengl") && strcmp(v, "sdlgpu")) {
+                fprintf(stderr, "ct_sdl: --hd2d-backend: opengl or sdlgpu\n");
+                return 2;
+            }
+            gpu_mode = !strcmp(v, "sdlgpu");
         } else if (!strcmp(argv[k], "--pacing") && k + 1 < argc) {
             const char *v = argv[++k];
             pace_opt = !strcmp(v, "timer") ? PACE_TIMER : !strcmp(v, "vsync") ? PACE_VSYNC
@@ -3532,6 +3601,12 @@ int main(int argc, char **argv)
         game_mode = device_game_mode(&why);
         if (game_mode)
             fprintf(stderr, "ct_sdl: Steam Game Mode (%s): fullscreen, no cursor\n", why);
+        if (gpu_mode && hd2d_mode < 0) {
+            fprintf(stderr, "ct_sdl: --hd2d-backend sdlgpu and --no-hd2d exclude each other\n");
+            return 2;
+        }
+        if (gpu_mode)
+            hd2d_mode = 1;   /* asked for by name: beats the saved plain picture */
         if (!hd2d_mode && renderer_saved >= 0)   /* port: the menu's choice (settings.ini renderer=) */
             hd2d_mode = renderer_saved ? 1 : -1;
         int no_hd2d = hd2d_mode < 0;
@@ -3541,8 +3616,9 @@ int main(int argc, char **argv)
            the plain look, draw through it with the original look. */
         /* port: HD text needs the GL renderer too */
         if (hd_font[0] && strcmp(hd_font, "none")) {
-            if (no_hd2d)
-                fprintf(stderr, "ct_sdl: --no-hd2d: no HD text (it needs the GL renderer)\n");
+            if (no_hd2d || gpu_mode)
+                fprintf(stderr, "ct_sdl: %s: no HD text (it needs the GL renderer)\n",
+                        gpu_mode ? "SDL_GPU" : "--no-hd2d");
             else if (!hd_font_load(game_id) && !hd2d_mode) {
                 hd2d_mode = 1;
                 if (!preset_given) {
@@ -3552,9 +3628,9 @@ int main(int argc, char **argv)
                 fprintf(stderr, "ct_sdl: HD text: drawing through the GL renderer\n");
             }
         }
-        if (n_pack_names && no_hd2d) {
-            fprintf(stderr, "ct_sdl: --no-hd2d: asset packs' art not loaded (it needs the GL "
-                            "renderer); their music is\n");
+        if (n_pack_names && (no_hd2d || gpu_mode)) {
+            fprintf(stderr, "ct_sdl: %s: asset packs' art not loaded (it needs the GL "
+                            "renderer); their music is\n", gpu_mode ? "SDL_GPU" : "--no-hd2d");
             packs_setup_ex(game_id, 0);
         } else if (n_pack_names) {
             int r = packs_setup(game_id);
@@ -3668,14 +3744,17 @@ int main(int argc, char **argv)
                  : hd2d_preset() == HD2D_3D ? "HD-2D 3D diorama"
                  : hd2d_preset() == HD2D_DECK3D ? "3D diorama, Steam Deck" : "HD-2D");
         hd2d_osd(hello);
-        /* port: the driver's first-draw work now, not on frame 1 with
-           audio playing. */
-        int ww, wh;
-        SDL_GetWindowSizeInPixels(win, &ww, &wh);
-        uint64_t tw = SDL_GetPerformanceCounter();
-        hd2d_warmup(ww, wh);
-        fprintf(stderr, "ct_sdl: hd2d warm-up %dx%d: %.1f ms\n", ww, wh,
-                (double)(SDL_GetPerformanceCounter() - tw) * 1000.0 / SDL_GetPerformanceFrequency());
+        if (!gpu_mode) {
+            /* port: the driver's first-draw work now, not on frame 1 with
+               audio playing. (SDL_GPU's pipelines are built already.) */
+            int ww, wh;
+            SDL_GetWindowSizeInPixels(win, &ww, &wh);
+            uint64_t tw = SDL_GetPerformanceCounter();
+            hd2d_warmup(ww, wh);
+            fprintf(stderr, "ct_sdl: hd2d warm-up %dx%d: %.1f ms\n", ww, wh,
+                    (double)(SDL_GetPerformanceCounter() - tw) * 1000.0 /
+                        SDL_GetPerformanceFrequency());
+        }
         if (packs_active()) {   /* port: asset packs: the atlas to the GPU */
             packs_upload();
             atexit(pack_map_report);
@@ -3727,7 +3806,7 @@ int main(int argc, char **argv)
 
     interp_reset(&cpu);
     sched_init(&cpu);
-    sched_set_behind(hd2d_mode && hd2d_wants_behind());   /* port: see on_frame */
+    sched_set_behind(wants_behind());   /* port: see on_frame */
     sched_set_prov(want_prov());   /* port: asset packs and HD text read it each frame */
     if (pack_dump) {   /* port: asset pack dump (docs/ASSET-PACKS.md) */
         char *dir = pack_dir(game_id, pack_dump);
@@ -3851,6 +3930,7 @@ int main(int argc, char **argv)
     int audio_bad = require_no_underrun && audio_check();
     if (audio)
         SDL_DestroyAudioStream(audio);   /* and its device */
+    hd2d_gpu_shutdown();
     if (glctx) {
         touch_gl_shutdown();   /* port */
         hd2d_shutdown();

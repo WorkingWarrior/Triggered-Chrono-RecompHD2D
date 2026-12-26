@@ -41,6 +41,7 @@ command-line options override them.
 | `--ao 0-1\|auto` | Its ambient occlusion strength |
 | `--aspect 4:3\|pixel\|stretch` | Choose the picture shape |
 | `--debug-view N` | Start in debug view N (0 off, 1 classes, 2 depth, 3 blur, 4 split compare, 5 background plane) |
+| `--hd2d-backend opengl\|sdlgpu` | What draws HD-2D: OpenGL (default) or the [SDL_GPU prototype](#the-sdl_gpu-prototype) |
 | `--log-gpu` | Print the renderer's frame time every 60 frames (stalls the GPU to measure) |
 | `--shot F:PATH` | At frame F, render offscreen and save a PNG (repeatable) |
 | `--shot-size WxH` | Size of those screenshots (default 1920x1080) |
@@ -60,6 +61,26 @@ GL errors):
 SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy build/ct_sdl --hd2d --fast \
     --frames 9200 --script game/ct/test/replay/leene_square.txt --shot 9200:leene.png
 ```
+
+## The SDL_GPU prototype
+
+`build/ct_sdl --hd2d-backend sdlgpu` draws HD-2D through SDL_GPU (Vulkan) instead of
+OpenGL. It is not remembered between runs. The backend really in use is printed at start:
+`HD-2D backend: SDL_GPU (vulkan, <device>, <driver>)`, or `HD-2D backend: OpenGL 3.3`,
+also after a fallback because no Vulkan device could be opened.
+
+- **Works:** the classification and lighting pass (pass 1 below: relief, actor shadows,
+  contact occlusion, rim, haze), the sharp upscale with the UI ungraded, the color grade,
+  vignette and grain, on-screen messages, the aspects, debug views 1, 2 and 4,
+  screenshots, resizing, fullscreen, and `--pacing`. F1 steps through the looks.
+- **Not ported:** point lights, depth of field, bloom, tilt, the side fill (black bars),
+  the 3D diorama (its looks draw as the 2D one), asset packs' art, HD text, the menus,
+  the touch overlay, the FPS and clock overlays, `--log-gpu`.
+
+The code is `frontend/hd2d/hd2d_gpu.c`; its shaders are in `frontend/hd2d/gpu_shaders/`.
+After changing one, run `tools/embed_spirv.py` (needs `glslangValidator`) and commit the
+header it writes: a build itself needs no shader compiler. `CT_HD2D_GPU_DEBUG=1` turns on
+SDL's checks and, where installed, Vulkan's validation layers.
 
 ## How it works
 
