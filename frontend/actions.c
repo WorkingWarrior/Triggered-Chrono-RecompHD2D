@@ -6,7 +6,7 @@
 
 #include <stdio.h>
 #include <string.h>
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 static struct {
     action_fn fn;

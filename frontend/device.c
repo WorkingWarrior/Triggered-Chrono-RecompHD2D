@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 int device_game_mode(const char **why)
 {
@@ -74,7 +74,7 @@ int device_gl_is_deck(const char **renderer)
     const unsigned char *(*get)(unsigned) = NULL;
     const char *r = NULL;
     if (SDL_GL_GetCurrentContext()) {
-        *(void **)&get = SDL_GL_GetProcAddress("glGetString");
+        get = (const unsigned char *(*)(unsigned))SDL_GL_GetProcAddress("glGetString");
         if (get)
             r = (const char *)get(0x1F01);   /* GL_RENDERER */
     }

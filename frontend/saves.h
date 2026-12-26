@@ -16,7 +16,7 @@
  * edge (not halfway through the game's own write) unless it has kept
  * changing for twice that long; saves_open
  * also registers an exit handler that writes any change, so every exit
- * path (the frame limit, Ctrl+Q, SDL_QUIT, a fatal error) saves.
+ * path (the frame limit, Ctrl+Q, SDL_EVENT_QUIT, a fatal error) saves.
  *
  * Writes are atomic: FILE.tmp is written and fsynced, the previous FILE
  * becomes FILE.bak (one generation), then FILE.tmp is renamed over FILE

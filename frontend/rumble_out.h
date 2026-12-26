@@ -7,7 +7,7 @@
  * pulses on the pad of the player they are for (every pad in play for
  * RUMBLE_ALL). A pulse holds its strength briefly, then fades over its
  * length; several at once take the strongest. The motors are set with
- * SDL_GameControllerRumble (and the motors behind L2 and R2, where the pad has
+ * SDL_RumbleGamepad (and the motors behind L2 and R2, where the pad has
  * them), resent while a pulse lasts, each time with a short timeout so
  * that nothing keeps shaking if the program stalls.
  *
@@ -20,7 +20,7 @@
 
 #include <stdint.h>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 #include "rumble.h"
 
@@ -38,29 +38,30 @@ int rumble_out_level(void);
 void rumble_out_set_log(int on);
 
 /* The pads in play this frame: pads[p] is player p's (NULL: none). */
-void rumble_out_set_pads(SDL_GameController *const pads[RUMBLE_PADS]);
+void rumble_out_set_pads(SDL_Gamepad *const pads[RUMBLE_PADS]);
 
 /* At the frame edge: the events raised since the last call become pulses,
    unless held (then they are dropped and every motor stops). now: ms. */
-void rumble_out_frame(uint32_t now, int held);
+void rumble_out_frame(uint64_t now, int held);
 /* Between frames (pause, the menu): keeps a test pulse going, and the
    rest stopped. */
-void rumble_out_idle(uint32_t now);
+void rumble_out_idle(uint64_t now);
 /* A test pulse on every pad in play (the menu's "Test rumble", the
    controller test), at the level set, or at light when it is off.
    Plays even while held. */
-void rumble_out_test(uint32_t now);
+void rumble_out_test(uint64_t now);
 /* Every motor off now, every pulse dropped (quit, a pad removed). */
 void rumble_out_stop_all(void);
 
 /* ---- the mixer, for tests ---- */
 typedef struct {
-    uint32_t start, ms;
+    uint64_t start;
+    uint32_t ms;
     uint16_t low, high;
 } rumble_pulse;
 
 /* The motors' strengths at now from n pulses (expired ones ignored). */
-void rumble_mix(const rumble_pulse *p, int n, uint32_t now, uint16_t *low, uint16_t *high);
+void rumble_mix(const rumble_pulse *p, int n, uint64_t now, uint16_t *low, uint16_t *high);
 /* A level's scale, in percent (0 for off). */
 int rumble_level_scale(int level);
 

@@ -16,6 +16,7 @@
 #define CT_OVERLAYS_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include <time.h>
 
 #ifdef __cplusplus
@@ -38,7 +39,7 @@ int overlays_get_corner(void);
 /* Once per emulated frame, after it: ms is a monotonic clock in
    milliseconds (SDL_GetTicks), emu_frames the count of frames emulated so
    far. Counts play time, polls the battery. */
-void overlays_update(unsigned ms, long emu_frames);
+void overlays_update(uint64_t ms, long emu_frames);
 /* The time between two frame edges, after the wait (main.c's pacing
    statistics): feeds the frame time overlay. */
 void overlays_note_frame(double ms);

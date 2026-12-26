@@ -22,34 +22,40 @@
  *
  * settings.ini: bind_paddle1=quickload ... (bind_<SDL button name>=
  * <action name>), key_quicksave=F6 ... (key_<action>=<SDL key name>,
- * "none" for no key). */
+ * "none" for no key). SDL 2's names for the media keys are read too. */
 #ifndef CT_BINDINGS_H
 #define CT_BINDINGS_H
 
 #include <stdio.h>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 #include "actions.h"
 
 typedef struct {
-    unsigned char button[SDL_CONTROLLER_BUTTON_MAX];   /* ct_action per button */
+    unsigned char button[SDL_GAMEPAD_BUTTON_COUNT];   /* ct_action per button */
     SDL_Scancode key[ACTION_COUNT];                    /* SDL_SCANCODE_UNKNOWN: none */
+    /* A saved key SDL 3 has no name for ("Mail"), or NULL: the action has
+       no key, and settings.ini keeps the line until one is chosen. */
+    const char *lost_key[ACTION_COUNT];
 } bindings;
 
 void bindings_defaults(bindings *b);
 /* Can this button carry an action (not an SNES button, not R3 / L3)? */
-int bindings_bindable(SDL_GameControllerButton button);
+int bindings_bindable(SDL_GamepadButton button);
 /* One settings.ini line ("bind_...=" / "key_...="): 1 if it was one of
    ours (applied when valid, else a warning on stderr), 0 if not. */
 int bindings_parse_line(bindings *b, const char *line);
+/* Give a its key (SDL_SCANCODE_UNKNOWN: none), taking it from any other
+   action that had it. */
+void bindings_set_key(bindings *b, ct_action a, SDL_Scancode key);
 /* All of them, as settings.ini lines. */
 void bindings_write(const bindings *b, FILE *f);
 
-ct_action bindings_for_button(const bindings *b, SDL_GameControllerButton button);
+ct_action bindings_for_button(const bindings *b, SDL_GamepadButton button);
 ct_action bindings_for_key(const bindings *b, SDL_Scancode key);
-/* The first button that emits a, or SDL_CONTROLLER_BUTTON_INVALID. */
-SDL_GameControllerButton bindings_button_of(const bindings *b, ct_action a);
+/* The first button that emits a, or SDL_GAMEPAD_BUTTON_INVALID. */
+SDL_GamepadButton bindings_button_of(const bindings *b, ct_action a);
 
 /* The frontend's bindings (settings.ini), for the glyphs (glyphs.h). */
 bindings *bindings_current(void);
@@ -57,14 +63,14 @@ bindings *bindings_current(void);
 /* Per controller: the bound buttons' state last frame, so a press emits
    one action press and a release one release. */
 typedef struct {
-    unsigned char down[SDL_CONTROLLER_BUTTON_MAX];
+    unsigned char down[SDL_GAMEPAD_BUTTON_COUNT];
 } binder;
 
 void binder_init(binder *s);
 /* Once per frame with the controller's buttons (button(ctx, b) as in
    input.h). Returns how many actions it emitted. */
 int binder_update(binder *s, const bindings *b,
-                  int (*button)(void *ctx, SDL_GameControllerButton b), void *ctx);
+                  int (*button)(void *ctx, SDL_GamepadButton b), void *ctx);
 /* The controller went away: release what it held. */
 void binder_release(binder *s, const bindings *b);
 

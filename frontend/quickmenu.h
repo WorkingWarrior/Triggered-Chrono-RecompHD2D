@@ -22,7 +22,7 @@
 #ifndef CT_QUICKMENU_H
 #define CT_QUICKMENU_H
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 #ifdef __cplusplus
 extern "C" {

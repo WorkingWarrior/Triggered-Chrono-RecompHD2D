@@ -22,7 +22,7 @@
 
 #include <stdint.h>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 enum {
     GLYPHS_KEYBOARD,
@@ -38,12 +38,12 @@ enum {
 #define GLYPH_PX 44
 
 /* The family of a controller from what SDL says of it: its type
-   (SDL_GameControllerType), USB vendor / product and name. A Steam
+   (SDL_GamepadType), USB vendor / product and name. A Steam
    Input virtual pad (Valve 28de:11ff, which reports the real pad's type
    when Steam tells SDL) is the Deck's built-in controller when on_deck;
    otherwise an Xbox-style pad unless its type says else. */
 int glyphs_family(int type, uint16_t vendor, uint16_t product, const char *name, int on_deck);
-int glyphs_family_of(SDL_GameController *pad);   /* the same, from an open pad */
+int glyphs_family_of(SDL_Gamepad *pad);   /* the same, from an open pad */
 const char *glyphs_family_name(int set);         /* "Steam Deck", "Xbox", ... */
 
 /* The set the messages use: the device last used. */

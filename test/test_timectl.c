@@ -327,7 +327,7 @@ static void test_controls(void)
     CHECK(action_parse("rewind") == ACTION_REWIND && action_parse("framestep") == ACTION_FRAMESTEP,
           "names parse");
     CHECK(bindings_parse_line(&b, "bind_touchpad=rewind\n") &&
-              bindings_for_button(&b, SDL_CONTROLLER_BUTTON_TOUCHPAD) == ACTION_REWIND,
+              bindings_for_button(&b, SDL_GAMEPAD_BUTTON_TOUCHPAD) == ACTION_REWIND,
           "a button can be bound to it");
 }
 

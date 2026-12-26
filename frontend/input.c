@@ -65,22 +65,22 @@ uint16_t input_keyboard(const uint8_t *keys)
     return pad;
 }
 
-uint16_t input_controller(int (*button)(void *ctx, SDL_GameControllerButton b),
-                          int (*axis)(void *ctx, SDL_GameControllerAxis a), void *ctx)
+uint16_t input_controller(int (*button)(void *ctx, SDL_GamepadButton b),
+                          int (*axis)(void *ctx, SDL_GamepadAxis a), void *ctx)
 {
-    static const struct { SDL_GameControllerButton b; uint16_t bit; } map[] = {
-        {SDL_CONTROLLER_BUTTON_A, PAD_B},             /* south */
-        {SDL_CONTROLLER_BUTTON_B, PAD_A},             /* east */
-        {SDL_CONTROLLER_BUTTON_X, PAD_Y},             /* west */
-        {SDL_CONTROLLER_BUTTON_Y, PAD_X},             /* north */
-        {SDL_CONTROLLER_BUTTON_LEFTSHOULDER, PAD_L},
-        {SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, PAD_R},
-        {SDL_CONTROLLER_BUTTON_START, PAD_START},
-        {SDL_CONTROLLER_BUTTON_BACK, PAD_SELECT},
-        {SDL_CONTROLLER_BUTTON_DPAD_UP, PAD_UP},
-        {SDL_CONTROLLER_BUTTON_DPAD_DOWN, PAD_DOWN},
-        {SDL_CONTROLLER_BUTTON_DPAD_LEFT, PAD_LEFT},
-        {SDL_CONTROLLER_BUTTON_DPAD_RIGHT, PAD_RIGHT},
+    static const struct { SDL_GamepadButton b; uint16_t bit; } map[] = {
+        {SDL_GAMEPAD_BUTTON_SOUTH, PAD_B},             /* south */
+        {SDL_GAMEPAD_BUTTON_EAST, PAD_A},             /* east */
+        {SDL_GAMEPAD_BUTTON_WEST, PAD_Y},             /* west */
+        {SDL_GAMEPAD_BUTTON_NORTH, PAD_X},             /* north */
+        {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, PAD_L},
+        {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, PAD_R},
+        {SDL_GAMEPAD_BUTTON_START, PAD_START},
+        {SDL_GAMEPAD_BUTTON_BACK, PAD_SELECT},
+        {SDL_GAMEPAD_BUTTON_DPAD_UP, PAD_UP},
+        {SDL_GAMEPAD_BUTTON_DPAD_DOWN, PAD_DOWN},
+        {SDL_GAMEPAD_BUTTON_DPAD_LEFT, PAD_LEFT},
+        {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, PAD_RIGHT},
     };
     uint16_t pad = 0;
     for (unsigned k = 0; k < sizeof map / sizeof map[0]; k++)
@@ -93,7 +93,7 @@ uint16_t input_controller(int (*button)(void *ctx, SDL_GameControllerButton b),
     if (swap_xy)
         pad = swap_bits(pad, PAD_X, PAD_Y);
     const int dead = deadzone_threshold();   /* of 32767 */
-    int x = axis(ctx, SDL_CONTROLLER_AXIS_LEFTX), y = axis(ctx, SDL_CONTROLLER_AXIS_LEFTY);
+    int x = axis(ctx, SDL_GAMEPAD_AXIS_LEFTX), y = axis(ctx, SDL_GAMEPAD_AXIS_LEFTY);
     if (x < -dead)
         pad |= PAD_LEFT;
     if (x > dead)
@@ -119,7 +119,7 @@ static int near_button(const key_filter *kf, long frame)
 
 void key_filter_key(key_filter *kf, SDL_Scancode sc, int down, long frame)
 {
-    if ((unsigned)sc >= SDL_NUM_SCANCODES)
+    if ((unsigned)sc >= SDL_SCANCODE_COUNT)
         return;
     if (!down) {
         kf->held[sc] = kf->ignored[sc] = 0;
@@ -140,7 +140,7 @@ void key_filter_button(key_filter *kf, long frame)
     if (!kf->controller)
         return;
     /* A key that arrived just before this button press is its duplicate. */
-    for (int k = 0; k < SDL_NUM_SCANCODES; k++)
+    for (int k = 0; k < SDL_SCANCODE_COUNT; k++)
         if (kf->held[k] && frame - kf->pressed_at[k] <= KEY_FILTER_FRAMES) {
             kf->held[k] = 0;
             kf->ignored[k] = 1;
@@ -156,12 +156,12 @@ void quit_combo_init(quit_combo *q)
 }
 
 int quit_combo_update(quit_combo *q, long frame,
-                      int (*button)(void *ctx, SDL_GameControllerButton b), void *ctx)
+                      int (*button)(void *ctx, SDL_GamepadButton b), void *ctx)
 {
-    int back = button(ctx, SDL_CONTROLLER_BUTTON_BACK) != 0;
-    int start = button(ctx, SDL_CONTROLLER_BUTTON_START) != 0;
-    int a = button(ctx, SDL_CONTROLLER_BUTTON_A) != 0;
-    int b = button(ctx, SDL_CONTROLLER_BUTTON_B) != 0;
+    int back = button(ctx, SDL_GAMEPAD_BUTTON_BACK) != 0;
+    int start = button(ctx, SDL_GAMEPAD_BUTTON_START) != 0;
+    int a = button(ctx, SDL_GAMEPAD_BUTTON_SOUTH) != 0;
+    int b = button(ctx, SDL_GAMEPAD_BUTTON_EAST) != 0;
     int a_down = a && !q->prev_a, b_down = b && !q->prev_b;
     q->prev_a = a;
     q->prev_b = b;
@@ -215,7 +215,6 @@ void input_sdl_hints(int native_steam)
 #else
     (void)native_steam;
 #endif
-    SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
 }
 
 int input_under_steam_input(const char **why)

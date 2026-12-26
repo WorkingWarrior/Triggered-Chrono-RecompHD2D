@@ -12,7 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 /* ---- the GL subset used here (values from the Khronos registry) ---- */
 typedef unsigned int GLenum, GLuint, GLbitfield;
@@ -106,8 +106,8 @@ static int load_gl(void)
     int missing = 0;
 #define X(ret, name, args)                                                     \
     {                                                                          \
-        void *sym = SDL_GL_GetProcAddress(#name);                              \
-        memcpy(&q_##name, &sym, sizeof sym); /* object -> function pointer */  \
+        SDL_FunctionPointer sym = SDL_GL_GetProcAddress(#name);                \
+        q_##name = (PFN_##name)sym;                                            \
     }                                                                          \
     if (!q_##name) {                                                           \
         fprintf(stderr, "touch_gl: missing GL function %s\n", #name);         \
@@ -117,6 +117,11 @@ static int load_gl(void)
 #undef X
     return missing ? -1 : 0;
 }
+
+/* The attribute layout handed to glVertexAttribPointer below. */
+_Static_assert(sizeof(((SDL_Vertex *)0)->position) == 2 * sizeof(GLfloat) &&
+                   sizeof(((SDL_Vertex *)0)->color) == 4 * sizeof(GLfloat),
+               "SDL_Vertex: vec2 position, vec4 float color");
 
 /* Pixels (top-left origin) in, clip space out. uXform = (2/w, 2/h, s):
    s = -1 for the window (GL's origin is bottom-left), +1 for a texture
@@ -191,7 +196,7 @@ int touch_gl_init(int gles)
     q_glBindBuffer(GL_ARRAY_BUFFER, G.vbo);
     q_glVertexAttribPointer(0, 2, GL_FLOAT, 0, sizeof(SDL_Vertex),
                             (const void *)offsetof(SDL_Vertex, position));
-    q_glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, 1, sizeof(SDL_Vertex),
+    q_glVertexAttribPointer(1, 4, GL_FLOAT, 0, sizeof(SDL_Vertex),   /* SDL_FColor */
                             (const void *)offsetof(SDL_Vertex, color));
     q_glEnableVertexAttribArray(0);
     q_glEnableVertexAttribArray(1);

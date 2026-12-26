@@ -16,7 +16,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 #define OSD_OS 4             /* texels per unit */
 #define OSD_UNITS_H 11

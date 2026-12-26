@@ -15,7 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 #include "actions.h"
 #include "bindings.h"
@@ -60,40 +60,39 @@ static void reset_counts(void)
     memset(releases, 0, sizeof releases);
 }
 
-static int pad_button(void *ctx, SDL_GameControllerButton b)
+static int pad_button(void *ctx, SDL_GamepadButton b)
 {
-    return SDL_GameControllerGetButton(ctx, b);
+    return SDL_GetGamepadButton(ctx, b);
 }
 
-static int pad_axis(void *ctx, SDL_GameControllerAxis a)
+static int pad_axis(void *ctx, SDL_GamepadAxis a)
 {
-    return SDL_GameControllerGetAxis(ctx, a);
+    return SDL_GetGamepadAxis(ctx, a);
 }
 
 typedef struct {
-    int idx;
-    SDL_GameController *pad;
+    SDL_JoystickID id;
+    SDL_Gamepad *pad;
     SDL_Joystick *joy;
 } vpad;
 
 static vpad attach(uint16_t vid, uint16_t pid, const char *name)
 {
-    vpad v = {-1, NULL, NULL};
+    vpad v = {0, NULL, NULL};
     SDL_VirtualJoystickDesc d;
-    memset(&d, 0, sizeof d);
-    d.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
-    d.type = SDL_JOYSTICK_TYPE_GAMECONTROLLER;
-    d.naxes = SDL_CONTROLLER_AXIS_MAX;
-    d.nbuttons = SDL_CONTROLLER_BUTTON_MAX;   /* paddle1-4, misc1, touchpad included */
+    SDL_INIT_INTERFACE(&d);
+    d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    d.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;   /* paddle1-4, misc1, touchpad included */
     d.vendor_id = vid;
     d.product_id = pid;
     d.name = name;
-    v.idx = SDL_JoystickAttachVirtualEx(&d);
-    CHECK(v.idx >= 0, "attach %s: %s", name, SDL_GetError());
-    if (v.idx < 0)
+    v.id = SDL_AttachVirtualJoystick(&d);
+    CHECK(v.id != 0, "attach %s: %s", name, SDL_GetError());
+    if (!v.id)
         return v;
-    v.pad = SDL_GameControllerOpen(v.idx);
-    v.joy = v.pad ? SDL_GameControllerGetJoystick(v.pad) : NULL;
+    v.pad = SDL_OpenGamepad(v.id);
+    v.joy = v.pad ? SDL_GetGamepadJoystick(v.pad) : NULL;
     CHECK(v.pad && v.joy, "open %s: %s", name, SDL_GetError());
     return v;
 }
@@ -101,22 +100,22 @@ static vpad attach(uint16_t vid, uint16_t pid, const char *name)
 static void detach(vpad *v)
 {
     if (v->pad)
-        SDL_GameControllerClose(v->pad);
-    if (v->idx >= 0)
-        SDL_JoystickDetachVirtual(v->idx);
+        SDL_CloseGamepad(v->pad);
+    if (v->id)
+        SDL_DetachVirtualJoystick(v->id);
     v->pad = NULL;
-    v->idx = -1;
+    v->id = 0;
 }
 
-static void press(vpad *v, SDL_GameControllerButton b, int down)
+static void press(vpad *v, SDL_GamepadButton b, int down)
 {
-    SDL_JoystickSetVirtualButton(v->joy, b, down ? SDL_PRESSED : SDL_RELEASED);
+    SDL_SetJoystickVirtualButton(v->joy, b, down != 0);
 }
 
 /* One frontend frame: SDL's state, then the binder. */
 static int frame(vpad *v, binder *s, const bindings *b)
 {
-    SDL_GameControllerUpdate();
+    SDL_UpdateGamepads();
     return binder_update(s, b, pad_button, v->pad);
 }
 
@@ -125,8 +124,8 @@ static void test_deck(void)
     vpad v = attach(0x28de, 0x1205, "Steam Deck");
     if (!v.pad)
         return;
-    CHECK(SDL_GameControllerHasButton(v.pad, SDL_CONTROLLER_BUTTON_PADDLE1) &&
-              SDL_GameControllerHasButton(v.pad, SDL_CONTROLLER_BUTTON_PADDLE4),
+    CHECK(SDL_GamepadHasButton(v.pad, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1) &&
+              SDL_GamepadHasButton(v.pad, SDL_GAMEPAD_BUTTON_LEFT_PADDLE2),
           "the virtual Deck has paddles");
     bindings b;
     bindings_defaults(&b);
@@ -136,37 +135,37 @@ static void test_deck(void)
     CHECK(frame(&v, &s, &b) == 0, "idle: no actions");
 
     /* L4 (paddle2): quick save, once per press. */
-    press(&v, SDL_CONTROLLER_BUTTON_PADDLE2, 1);
+    press(&v, SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, 1);
     frame(&v, &s, &b);
     frame(&v, &s, &b);
     CHECK(presses[ACTION_QUICKSAVE] == 1, "L4 held 2 frames: one quick save (%d)",
           presses[ACTION_QUICKSAVE]);
-    press(&v, SDL_CONTROLLER_BUTTON_PADDLE2, 0);
+    press(&v, SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, 0);
     frame(&v, &s, &b);
     CHECK(releases[ACTION_QUICKSAVE] == 0, "a tap action gets no release");
-    press(&v, SDL_CONTROLLER_BUTTON_PADDLE2, 1);
+    press(&v, SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, 1);
     frame(&v, &s, &b);
-    press(&v, SDL_CONTROLLER_BUTTON_PADDLE2, 0);
+    press(&v, SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, 0);
     frame(&v, &s, &b);
     CHECK(presses[ACTION_QUICKSAVE] == 2, "a second press: a second quick save");
 
     /* R4 (paddle1) quick load, R5 (paddle3) menu. */
-    press(&v, SDL_CONTROLLER_BUTTON_PADDLE1, 1);
+    press(&v, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, 1);
     frame(&v, &s, &b);
-    press(&v, SDL_CONTROLLER_BUTTON_PADDLE1, 0);
-    press(&v, SDL_CONTROLLER_BUTTON_PADDLE3, 1);
+    press(&v, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, 0);
+    press(&v, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2, 1);
     frame(&v, &s, &b);
-    press(&v, SDL_CONTROLLER_BUTTON_PADDLE3, 0);
+    press(&v, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2, 0);
     frame(&v, &s, &b);
     CHECK(presses[ACTION_QUICKLOAD] == 1 && presses[ACTION_MENU] == 1, "R4 quick load, R5 menu");
 
     /* L5 (paddle4) fast-forward: held while held, with the Tab key too. */
-    press(&v, SDL_CONTROLLER_BUTTON_PADDLE4, 1);
+    press(&v, SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, 1);
     frame(&v, &s, &b);
     CHECK(presses[ACTION_FFWD] == 1 && actions_held(ACTION_FFWD) == 1, "L5 starts fast-forward");
     CHECK(bindings_key_event(&b, SDL_SCANCODE_TAB, 1, 0), "Tab is bound");
     CHECK(presses[ACTION_FFWD] == 1 && actions_held(ACTION_FFWD) == 2, "Tab too: one press");
-    press(&v, SDL_CONTROLLER_BUTTON_PADDLE4, 0);
+    press(&v, SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, 0);
     frame(&v, &s, &b);
     CHECK(releases[ACTION_FFWD] == 0, "L5 let go, Tab still held: still fast");
     CHECK(bindings_key_event(&b, SDL_SCANCODE_TAB, 1, 1), "a key repeat: claimed");
@@ -175,9 +174,9 @@ static void test_deck(void)
     CHECK(releases[ACTION_FFWD] == 1 && actions_held(ACTION_FFWD) == 0, "both up: it ends");
 
     /* The paddles are not SNES buttons. */
-    for (int k = SDL_CONTROLLER_BUTTON_PADDLE1; k <= SDL_CONTROLLER_BUTTON_TOUCHPAD; k++)
-        press(&v, (SDL_GameControllerButton)k, 1);
-    SDL_GameControllerUpdate();
+    for (int k = SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1; k <= SDL_GAMEPAD_BUTTON_TOUCHPAD; k++)
+        press(&v, (SDL_GamepadButton)k, 1);
+    SDL_UpdateGamepads();
     CHECK(input_controller(pad_button, pad_axis, v.pad) == 0, "paddles, misc1, touchpad: $%04X",
           input_controller(pad_button, pad_axis, v.pad));
     frame(&v, &s, &b);
@@ -185,8 +184,8 @@ static void test_deck(void)
     binder_release(&s, &b);   /* the pad is unplugged while held */
     CHECK(actions_held(ACTION_FFWD) == 0 && releases[ACTION_FFWD] == 2,
           "unplugged: fast-forward ends");
-    for (int k = SDL_CONTROLLER_BUTTON_PADDLE1; k <= SDL_CONTROLLER_BUTTON_TOUCHPAD; k++)
-        press(&v, (SDL_GameControllerButton)k, 0);
+    for (int k = SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1; k <= SDL_GAMEPAD_BUTTON_TOUCHPAD; k++)
+        press(&v, (SDL_GamepadButton)k, 0);
     binder_init(&s);
     frame(&v, &s, &b);
 
@@ -195,29 +194,29 @@ static void test_deck(void)
     CHECK(bindings_parse_line(&b, "bind_paddle1=screenshot\n"), "bind_paddle1 is ours");
     CHECK(bindings_parse_line(&b, "bind_touchpad=ffwd\r\n"), "bind_touchpad");
     CHECK(bindings_parse_line(&b, "bind_paddle3=none"), "bind_paddle3=none");
-    CHECK(bindings_parse_line(&b, "bind_a=menu") && b.button[SDL_CONTROLLER_BUTTON_A] == 0,
+    CHECK(bindings_parse_line(&b, "bind_a=menu") && b.button[SDL_GAMEPAD_BUTTON_SOUTH] == 0,
           "A can't be bound (an SNES button)");
     CHECK(bindings_parse_line(&b, "bind_paddle2=jump") &&
-              b.button[SDL_CONTROLLER_BUTTON_PADDLE2] == ACTION_QUICKSAVE,
+              b.button[SDL_GAMEPAD_BUTTON_LEFT_PADDLE1] == ACTION_QUICKSAVE,
           "an unknown action leaves the binding as it was");
     CHECK(!bindings_parse_line(&b, "preset=hd2d"), "other lines are not ours");
-    press(&v, SDL_CONTROLLER_BUTTON_PADDLE1, 1);
-    press(&v, SDL_CONTROLLER_BUTTON_PADDLE3, 1);
-    press(&v, SDL_CONTROLLER_BUTTON_TOUCHPAD, 1);
+    press(&v, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, 1);
+    press(&v, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2, 1);
+    press(&v, SDL_GAMEPAD_BUTTON_TOUCHPAD, 1);
     frame(&v, &s, &b);
     /* SDL before 2.32 doesn't report the touchpad button of a virtual pad (CI has 2.30):
      * the binding is still parsed above, but the press can't arrive, so expect it only
      * when SDL passes it on. */
-    int tp_seen = SDL_GameControllerGetButton(v.pad, SDL_CONTROLLER_BUTTON_TOUCHPAD);
+    int tp_seen = SDL_GetGamepadButton(v.pad, SDL_GAMEPAD_BUTTON_TOUCHPAD);
     CHECK(presses[ACTION_SCREENSHOT] == 1 && presses[ACTION_MENU] == 0 &&
               presses[ACTION_QUICKLOAD] == 0 && presses[ACTION_FFWD] == (tp_seen ? 1 : 0),
           "R4 screenshot, R5 nothing, touchpad fast-forward (shot %d menu %d qload %d ffwd %d, "
           "touchpad seen %d)",
           presses[ACTION_SCREENSHOT], presses[ACTION_MENU], presses[ACTION_QUICKLOAD],
           presses[ACTION_FFWD], tp_seen);
-    press(&v, SDL_CONTROLLER_BUTTON_PADDLE1, 0);
-    press(&v, SDL_CONTROLLER_BUTTON_PADDLE3, 0);
-    press(&v, SDL_CONTROLLER_BUTTON_TOUCHPAD, 0);
+    press(&v, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, 0);
+    press(&v, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2, 0);
+    press(&v, SDL_GAMEPAD_BUTTON_TOUCHPAD, 0);
     frame(&v, &s, &b);
     CHECK(actions_held(ACTION_FFWD) == 0, "touchpad up: fast-forward ends");
 
@@ -239,9 +238,9 @@ static void test_deck(void)
                   !strcmp(action_name(ACTION_QUICKMENU), "quickmenu"), "action quickmenu");
         CHECK(q.key[ACTION_QUICKMENU] == SDL_SCANCODE_F1, "key_quickmenu default F1");
         CHECK(bindings_for_key(&q, SDL_SCANCODE_F1) == ACTION_QUICKMENU, "F1 maps to the quick menu");
-        CHECK(bindings_for_button(&q, SDL_CONTROLLER_BUTTON_MISC1) == ACTION_QUICKMENU,
+        CHECK(bindings_for_button(&q, SDL_GAMEPAD_BUTTON_MISC1) == ACTION_QUICKMENU,
               "misc1 maps to the quick menu");
-        CHECK(bindings_button_of(&q, ACTION_QUICKMENU) == SDL_CONTROLLER_BUTTON_MISC1,
+        CHECK(bindings_button_of(&q, ACTION_QUICKMENU) == SDL_GAMEPAD_BUTTON_MISC1,
               "the quick menu's button is misc1");
         CHECK(bindings_parse_line(&q, "key_menu=F1") && q.key[ACTION_MENU] == SDL_SCANCODE_F10,
               "F1 is refused for other actions");
@@ -252,10 +251,32 @@ static void test_deck(void)
         CHECK(bindings_parse_line(&q, "key_quickmenu=F1") && q.key[ACTION_QUICKMENU] == SDL_SCANCODE_F1,
               "key_quickmenu=F1 allowed");
         CHECK(bindings_parse_line(&q, "bind_misc1=quickmenu") &&
-                  q.button[SDL_CONTROLLER_BUTTON_MISC1] == ACTION_QUICKMENU, "bind_misc1=quickmenu");
+                  q.button[SDL_GAMEPAD_BUTTON_MISC1] == ACTION_QUICKMENU, "bind_misc1=quickmenu");
         CHECK(bindings_parse_line(&q, "bind_paddle1=quickmenu") &&
-                  bindings_for_button(&q, SDL_CONTROLLER_BUTTON_PADDLE1) == ACTION_QUICKMENU,
+                  bindings_for_button(&q, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1) == ACTION_QUICKMENU,
               "bind_paddle1=quickmenu");
+        /* SDL 2's key names: read, written back as SDL 3's; a key SDL 3
+           lacks is unbound but its line stays until another is chosen */
+        CHECK(bindings_parse_line(&q, "key_ffwd=AudioPlay") &&
+                  q.key[ACTION_FFWD] == SDL_SCANCODE_MEDIA_PLAY_PAUSE, "AudioPlay: play / pause");
+        CHECK(bindings_parse_line(&q, "key_rewind=audionext") &&
+                  q.key[ACTION_REWIND] == SDL_SCANCODE_MEDIA_NEXT_TRACK, "AudioNext, any case");
+        CHECK(bindings_parse_line(&q, "key_screenshot=Mail") &&
+                  q.key[ACTION_SCREENSHOT] == SDL_SCANCODE_UNKNOWN, "Mail: no key in SDL 3");
+        for (int pass = 0; pass < 2; pass++) {
+            char text[2048] = "";
+            FILE *f = tmpfile();
+            bindings_write(&q, f);
+            rewind(f);
+            text[fread(text, 1, sizeof text - 1, f)] = 0;
+            fclose(f);
+            CHECK(strstr(text, "key_ffwd=MediaPlayPause\n") &&
+                      strstr(text, "key_rewind=MediaTrackNext\n"), "written by SDL 3's names");
+            CHECK(!!strstr(text, "key_screenshot=Mail\n") == !pass &&
+                      !!strstr(text, "key_screenshot=none\n") == pass,
+                  "the unknown key's line is kept until it is changed (%d)", pass);
+            bindings_set_key(&q, ACTION_SCREENSHOT, SDL_SCANCODE_UNKNOWN);
+        }
         actions_emit(ACTION_QUICKMENU, 1);
         CHECK(presses[ACTION_QUICKMENU] == 1, "the quick menu action reaches its handler");
         reset_counts();
@@ -276,7 +297,7 @@ static void test_deck(void)
 }
 
 /* Glyph families from what SDL reports. Virtual pads all report
-   SDL_CONTROLLER_TYPE_VIRTUAL, so the vendor / product decide. */
+   SDL_GAMEPAD_TYPE_VIRTUAL, so the vendor / product decide. */
 static void test_families(void)
 {
     static const struct { uint16_t vid, pid; const char *name; int fam, deck; } want[] = {
@@ -295,8 +316,8 @@ static void test_families(void)
         vpad v = attach(want[k].vid, want[k].pid, want[k].name);
         if (!v.pad)
             continue;
-        int got = glyphs_family(SDL_GameControllerGetType(v.pad), SDL_GameControllerGetVendor(v.pad),
-                                SDL_GameControllerGetProduct(v.pad), SDL_GameControllerName(v.pad),
+        int got = glyphs_family(SDL_GetGamepadType(v.pad), SDL_GetGamepadVendor(v.pad),
+                                SDL_GetGamepadProduct(v.pad), SDL_GetGamepadName(v.pad),
                                 want[k].deck);
         CHECK(got == want[k].fam, "%04x:%04x \"%s\"%s: %s, expected %s", want[k].vid, want[k].pid,
               want[k].name, want[k].deck ? " on a Deck" : "", glyphs_family_name(got),
@@ -305,12 +326,12 @@ static void test_families(void)
     }
     /* Types decide when SDL knows them (real pads, Steam's virtual pad
        with SteamVirtualGamepadInfo). */
-    CHECK(glyphs_family(SDL_CONTROLLER_TYPE_PS4, 0x28de, 0x11ff, "x", 1) == GLYPHS_PLAYSTATION,
+    CHECK(glyphs_family(SDL_GAMEPAD_TYPE_PS4, 0x28de, 0x11ff, "x", 1) == GLYPHS_PLAYSTATION,
           "Steam's virtual pad for a DualShock 4");
-    CHECK(glyphs_family(SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_PAIR, 0, 0, "x", 0) ==
+    CHECK(glyphs_family(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR, 0, 0, "x", 0) ==
               GLYPHS_SWITCH, "Joy-Con pair");
-    CHECK(glyphs_family(SDL_CONTROLLER_TYPE_XBOXONE, 0, 0, NULL, 0) == GLYPHS_XBOX, "Xbox One");
-    CHECK(glyphs_family(SDL_CONTROLLER_TYPE_UNKNOWN, 0, 0, "Steam Deck Controller", 0) ==
+    CHECK(glyphs_family(SDL_GAMEPAD_TYPE_XBOXONE, 0, 0, NULL, 0) == GLYPHS_XBOX, "Xbox One");
+    CHECK(glyphs_family(SDL_GAMEPAD_TYPE_STANDARD, 0, 0, "Steam Deck Controller", 0) ==
               GLYPHS_STEAM_DECK, "by name");
 }
 
@@ -432,14 +453,14 @@ static void test_gyro(void)
    (SDL 2.30's virtual pads have no touchpad / misc buttons to count on). */
 static uint16_t snes(vpad *v)
 {
-    SDL_GameControllerUpdate();
+    SDL_UpdateGamepads();
     return input_controller(pad_button, pad_axis, v->pad);
 }
 
 static void tilt(vpad *v, int x, int y)
 {
-    SDL_JoystickSetVirtualAxis(v->joy, SDL_CONTROLLER_AXIS_LEFTX, (Sint16)x);
-    SDL_JoystickSetVirtualAxis(v->joy, SDL_CONTROLLER_AXIS_LEFTY, (Sint16)y);
+    SDL_SetJoystickVirtualAxis(v->joy, SDL_GAMEPAD_AXIS_LEFTX, (Sint16)x);
+    SDL_SetJoystickVirtualAxis(v->joy, SDL_GAMEPAD_AXIS_LEFTY, (Sint16)y);
 }
 
 static void test_swap_deadzone(void)
@@ -449,43 +470,43 @@ static void test_swap_deadzone(void)
         return;
     input_swap_set(0, 0);
     input_deadzone_set(INPUT_DEADZONE_DEFAULT);
-    press(&v, SDL_CONTROLLER_BUTTON_A, 1);   /* south: SNES B */
+    press(&v, SDL_GAMEPAD_BUTTON_SOUTH, 1);   /* south: SNES B */
     CHECK(snes(&v) == PAD_B, "south is B: %04x", snes(&v));
-    press(&v, SDL_CONTROLLER_BUTTON_A, 0);
-    press(&v, SDL_CONTROLLER_BUTTON_B, 1);   /* east: SNES A */
+    press(&v, SDL_GAMEPAD_BUTTON_SOUTH, 0);
+    press(&v, SDL_GAMEPAD_BUTTON_EAST, 1);   /* east: SNES A */
     CHECK(snes(&v) == PAD_A, "east is A: %04x", snes(&v));
-    press(&v, SDL_CONTROLLER_BUTTON_B, 0);
+    press(&v, SDL_GAMEPAD_BUTTON_EAST, 0);
 
     input_swap_set(1, 0);
-    press(&v, SDL_CONTROLLER_BUTTON_A, 1);
+    press(&v, SDL_GAMEPAD_BUTTON_SOUTH, 1);
     CHECK(snes(&v) == PAD_A, "swapped: south is A: %04x", snes(&v));
-    press(&v, SDL_CONTROLLER_BUTTON_B, 1);
+    press(&v, SDL_GAMEPAD_BUTTON_EAST, 1);
     CHECK(snes(&v) == (PAD_A | PAD_B), "both held stay both: %04x", snes(&v));
-    press(&v, SDL_CONTROLLER_BUTTON_A, 0);
+    press(&v, SDL_GAMEPAD_BUTTON_SOUTH, 0);
     CHECK(snes(&v) == PAD_B, "swapped: east is B: %04x", snes(&v));
-    press(&v, SDL_CONTROLLER_BUTTON_B, 0);
-    press(&v, SDL_CONTROLLER_BUTTON_X, 1);   /* west: SNES Y, X untouched by the A/B swap */
+    press(&v, SDL_GAMEPAD_BUTTON_EAST, 0);
+    press(&v, SDL_GAMEPAD_BUTTON_WEST, 1);   /* west: SNES Y, X untouched by the A/B swap */
     CHECK(snes(&v) == PAD_Y, "west is still Y: %04x", snes(&v));
-    press(&v, SDL_CONTROLLER_BUTTON_X, 0);
+    press(&v, SDL_GAMEPAD_BUTTON_WEST, 0);
 
     input_swap_set(0, 1);
-    press(&v, SDL_CONTROLLER_BUTTON_X, 1);
+    press(&v, SDL_GAMEPAD_BUTTON_WEST, 1);
     CHECK(snes(&v) == PAD_X, "X/Y swapped: west is X: %04x", snes(&v));
-    press(&v, SDL_CONTROLLER_BUTTON_Y, 1);
+    press(&v, SDL_GAMEPAD_BUTTON_NORTH, 1);
     CHECK(snes(&v) == (PAD_X | PAD_Y), "both: %04x", snes(&v));
-    press(&v, SDL_CONTROLLER_BUTTON_X, 0);
+    press(&v, SDL_GAMEPAD_BUTTON_WEST, 0);
     CHECK(snes(&v) == PAD_Y, "X/Y swapped: north is Y: %04x", snes(&v));
-    press(&v, SDL_CONTROLLER_BUTTON_Y, 0);
-    press(&v, SDL_CONTROLLER_BUTTON_A, 1);
-    press(&v, SDL_CONTROLLER_BUTTON_LEFTSHOULDER, 1);
-    press(&v, SDL_CONTROLLER_BUTTON_DPAD_UP, 1);
+    press(&v, SDL_GAMEPAD_BUTTON_NORTH, 0);
+    press(&v, SDL_GAMEPAD_BUTTON_SOUTH, 1);
+    press(&v, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, 1);
+    press(&v, SDL_GAMEPAD_BUTTON_DPAD_UP, 1);
     CHECK(snes(&v) == (PAD_B | PAD_L | PAD_UP), "other buttons unaffected: %04x", snes(&v));
-    press(&v, SDL_CONTROLLER_BUTTON_A, 0);
-    press(&v, SDL_CONTROLLER_BUTTON_LEFTSHOULDER, 0);
-    press(&v, SDL_CONTROLLER_BUTTON_DPAD_UP, 0);
+    press(&v, SDL_GAMEPAD_BUTTON_SOUTH, 0);
+    press(&v, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, 0);
+    press(&v, SDL_GAMEPAD_BUTTON_DPAD_UP, 0);
 
     /* The keyboard doesn't swap. */
-    uint8_t keys[SDL_NUM_SCANCODES] = {0};
+    uint8_t keys[SDL_SCANCODE_COUNT] = {0};
     keys[SDL_SCANCODE_X] = 1;   /* A */
     input_swap_set(1, 1);
     CHECK(input_keyboard(keys) == PAD_A, "keyboard X is A with swaps on");
@@ -544,13 +565,13 @@ static void test_swap_deadzone(void)
 
 int main(int argc, char **argv)
 {
-    if (SDL_Init(SDL_INIT_GAMECONTROLLER)) {
+    if (!SDL_Init(SDL_INIT_GAMEPAD)) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
-    SDL_version v;
-    SDL_GetVersion(&v);
-    fprintf(stderr, "test_actions: SDL %d.%d.%d\n", v.major, v.minor, v.patch);
+    int v = SDL_GetVersion();
+    fprintf(stderr, "test_actions: SDL %d.%d.%d\n", SDL_VERSIONNUM_MAJOR(v),
+            SDL_VERSIONNUM_MINOR(v), SDL_VERSIONNUM_MICRO(v));
     for (int a = 1; a < ACTION_COUNT; a++)
         actions_set_handler((ct_action)a, handler, NULL);
     test_deck();

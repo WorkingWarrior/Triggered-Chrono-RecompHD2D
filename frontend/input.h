@@ -6,7 +6,7 @@
 
 #include <stdint.h>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 #define PAD_B      0x8000
 #define PAD_Y      0x4000
@@ -25,11 +25,11 @@
    Enter=Start, Right Shift=Select. */
 uint16_t input_keyboard(const uint8_t *keys);
 
-/* button(b) / axis(a): SDL_GameControllerGetButton/GetAxis for one pad.
+/* button(b) / axis(a): SDL_GetGamepadButton/GetAxis for one pad.
    Face buttons by position (south=B, east=A, west=Y, north=X, as on the
    SNES), shoulders L/R, Start, Back=Select, d-pad and left stick. */
-uint16_t input_controller(int (*button)(void *ctx, SDL_GameControllerButton b),
-                          int (*axis)(void *ctx, SDL_GameControllerAxis a), void *ctx);
+uint16_t input_controller(int (*button)(void *ctx, SDL_GamepadButton b),
+                          int (*axis)(void *ctx, SDL_GamepadAxis a), void *ctx);
 
 /* port: the controller's layout and stick options (settings.ini swap_ab,
    swap_xy, stick_deadzone; the Controls tab). swap: the SNES A and B (X
@@ -55,9 +55,9 @@ void input_register_settings(void);
 #define KEY_FILTER_FRAMES 2
 
 typedef struct {
-    uint8_t held[SDL_NUM_SCANCODES];      /* for input_keyboard() */
-    uint8_t ignored[SDL_NUM_SCANCODES];   /* pressed, filtered until released */
-    long pressed_at[SDL_NUM_SCANCODES];
+    uint8_t held[SDL_SCANCODE_COUNT];      /* for input_keyboard() */
+    uint8_t ignored[SDL_SCANCODE_COUNT];   /* pressed, filtered until released */
+    long pressed_at[SDL_SCANCODE_COUNT];
     long last_button;                     /* frame of the last controller press */
     int controller;                       /* a game controller is active */
 } key_filter;
@@ -89,7 +89,7 @@ void quit_combo_init(quit_combo *q);
    question should appear, QUIT_YES / QUIT_CANCEL on the answer, else
    QUIT_NONE. */
 int quit_combo_update(quit_combo *q, long frame,
-                      int (*button)(void *ctx, SDL_GameControllerButton b), void *ctx);
+                      int (*button)(void *ctx, SDL_GamepadButton b), void *ctx);
 /* The controller's input should not reach the game this frame. */
 int quit_combo_masks(const quit_combo *q);
 
@@ -98,12 +98,11 @@ int quit_combo_masks(const quit_combo *q);
      controller through SDL's own driver, back buttons (paddle1-4),
      trackpads and gyro included, when Steam Input isn't between them;
    - SDL_HINT_JOYSTICK_HIDAPI_STEAM=1 (when native_steam): the Steam
-     Controller likewise (off by default in SDL 2; SDL 3 also drives the
-     2026 Steam Controller with it). Needs read access to /dev/hidraw*
+     Controller likewise (the 2026 one too). Needs read access to /dev/hidraw*
      (Steam's udev rules). Not on Android, where it means a Bluetooth
-     permission prompt;
-   - SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS=0: face buttons by
-     position on Nintendo pads too, as input_controller assumes.
+     permission prompt.
+   SDL 3's face buttons go by position on every pad, Nintendo's too, as
+   input_controller assumes: no hint needed.
    A hint already in the environment wins. Under Steam Input, Steam hides
    the physical pads from SDL (SDL_GAMECONTROLLER_IGNORE_DEVICES): the
    virtual pad is used as before. */

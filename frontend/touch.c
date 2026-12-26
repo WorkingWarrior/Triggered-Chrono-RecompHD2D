@@ -11,6 +11,7 @@
 
 #include "hd2d/osd_font.h"
 #include "input.h"
+#include "render_read.h"
 #include "settings.h"
 
 #define PIC_W 256
@@ -19,7 +20,7 @@
 #define LONG_PRESS_FRAMES 50
 #define MAX_FINGERS 10
 #define PI_F 3.14159265f
-#define MOUSE_FINGER ((SDL_FingerID)-12345)
+#define MOUSE_FINGER ((SDL_FingerID)-12345)   /* no real finger's: 0 is SDL's invalid ID */
 
 /* ---- the picture ---- */
 
@@ -92,15 +93,17 @@ static struct {
 
 static float base_k(SDL_Window *win, int out_w, int out_h)
 {
-    float ddpi = 0;
-    if (win) {
-        int ww, wh;
-        SDL_GetWindowSize(win, &ww, &wh);
-        int d = SDL_GetWindowDisplayIndex(win);
-        if (d >= 0 && !SDL_GetDisplayDPI(d, &ddpi, NULL, NULL) && ddpi >= 50 && ddpi <= 1200 &&
-            ww > 0)
-            return ddpi / 25.4f * (float)out_w / (float)ww;
-    }
+#ifdef __ANDROID__
+    /* SDL 3 has no physical DPI. Android's display scale is its density
+       over 160 dpi, near enough, and is in output pixels already (SDL
+       counts the window's pixel density in): not scaled by out_w over the
+       window's width again. */
+    float dpi = win ? SDL_GetWindowDisplayScale(win) * 160.0f : 0;
+    if (dpi >= 50 && dpi <= 1200)
+        return dpi / 25.4f;
+#else
+    (void)win;   /* a desktop's scale is a preference, not the screen's size */
+#endif
     /* Unknown DPI: assume a phone, whose short side is about 68 mm. */
     return (float)(out_w < out_h ? out_w : out_h) / 68.0f;
 }
@@ -541,6 +544,15 @@ static void finger_up(SDL_FingerID id)
     T.last_touch = T.frame;
 }
 
+/* The system took the touch over (a gesture of its own): let go, no tap. */
+static void finger_cancel(SDL_FingerID id)
+{
+    finger *f = finger_find(id);
+    if (f)
+        f->used = 0;
+    T.tap3 = 0;
+}
+
 int touch_menu_requested(void)
 {
     int r = T.qm_req;
@@ -574,44 +586,47 @@ int touch_event(const SDL_Event *ev, long frame)
     T.frame = frame;
     int ow = T.L.w, oh = T.L.h;
     switch (ev->type) {
-    case SDL_CONTROLLERDEVICEADDED:
-    case SDL_CONTROLLERBUTTONDOWN:
+    case SDL_EVENT_GAMEPAD_ADDED:
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         T.visible = 0;
         return 0;
-    case SDL_CONTROLLERAXISMOTION:
-        if (ev->caxis.value > 16000 || ev->caxis.value < -16000)
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        if (ev->gaxis.value > 16000 || ev->gaxis.value < -16000)
             T.visible = 0;
         return 0;
-    case SDL_FINGERDOWN:
-    case SDL_FINGERMOTION:
-    case SDL_FINGERUP:
-        if (T.o.force && ev->tfinger.touchId == SDL_MOUSE_TOUCHID)
+    case SDL_EVENT_FINGER_DOWN:
+    case SDL_EVENT_FINGER_MOTION:
+    case SDL_EVENT_FINGER_UP:
+    case SDL_EVENT_FINGER_CANCELED:
+        if (T.o.force && ev->tfinger.touchID == SDL_MOUSE_TOUCHID)
             return 1;   /* SDL's own mouse-to-touch copy: the mouse is handled below */
-        if (ev->type == SDL_FINGERDOWN)
-            finger_down(ev->tfinger.fingerId, ev->tfinger.x * ow, ev->tfinger.y * oh);
-        else if (ev->type == SDL_FINGERMOTION)
-            finger_move(ev->tfinger.fingerId, ev->tfinger.x * ow, ev->tfinger.y * oh);
+        if (ev->type == SDL_EVENT_FINGER_DOWN)
+            finger_down(ev->tfinger.fingerID, ev->tfinger.x * ow, ev->tfinger.y * oh);
+        else if (ev->type == SDL_EVENT_FINGER_MOTION)
+            finger_move(ev->tfinger.fingerID, ev->tfinger.x * ow, ev->tfinger.y * oh);
+        else if (ev->type == SDL_EVENT_FINGER_UP)
+            finger_up(ev->tfinger.fingerID);
         else
-            finger_up(ev->tfinger.fingerId);
+            finger_cancel(ev->tfinger.fingerID);
         return 1;
-    case SDL_MOUSEBUTTONDOWN:
-    case SDL_MOUSEBUTTONUP:
-    case SDL_MOUSEMOTION: {
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+    case SDL_EVENT_MOUSE_MOTION: {
         if (!T.o.force)
             return 0;
-        if ((ev->type == SDL_MOUSEMOTION ? ev->motion.which : ev->button.which) ==
+        if ((ev->type == SDL_EVENT_MOUSE_MOTION ? ev->motion.which : ev->button.which) ==
             SDL_TOUCH_MOUSEID)
             return 1;   /* SDL's mouse copy of a real touch */
-        if (ev->type != SDL_MOUSEMOTION && ev->button.button != SDL_BUTTON_LEFT)
+        if (ev->type != SDL_EVENT_MOUSE_MOTION && ev->button.button != SDL_BUTTON_LEFT)
             return 0;
         int ww = ow, wh = oh;
         if (T.win)
             SDL_GetWindowSize(T.win, &ww, &wh);
         float sx = ww > 0 ? (float)ow / ww : 1, sy = wh > 0 ? (float)oh / wh : 1;
-        if (ev->type == SDL_MOUSEBUTTONDOWN) {
+        if (ev->type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
             T.mouse_down = 1;
             finger_down(MOUSE_FINGER, ev->button.x * sx, ev->button.y * sy);
-        } else if (ev->type == SDL_MOUSEBUTTONUP) {
+        } else if (ev->type == SDL_EVENT_MOUSE_BUTTON_UP) {
             T.mouse_down = 0;
             finger_up(MOUSE_FINGER);
         } else if (T.mouse_down) {
@@ -645,7 +660,7 @@ uint16_t touch_buttons(long frame)
 
 typedef struct {
     long frame;
-    int type;          /* SDL_FINGERDOWN / MOTION / UP */
+    int type;          /* SDL_EVENT_FINGER_DOWN / MOTION / UP */
     int target;        /* -1: x, y; else a control (or a D-pad direction, below) */
     float x, y;
     int finger;
@@ -691,13 +706,13 @@ int touch_test_load(const char *path)
                 continue;
         }
         test_ev e = {fr, 0, -1, 0, 0, finger};
-        e.type = !strcmp(act, "down") ? SDL_FINGERDOWN : !strcmp(act, "move") ? SDL_FINGERMOTION
-                 : !strcmp(act, "up") ? SDL_FINGERUP : 0;
+        e.type = !strcmp(act, "down") ? SDL_EVENT_FINGER_DOWN : !strcmp(act, "move") ? SDL_EVENT_FINGER_MOTION
+                 : !strcmp(act, "up") ? SDL_EVENT_FINGER_UP : 0;
         int ok = n >= 2 && e.type && fr >= 0;
         if (ok && n >= 3) {
             if (sscanf(tgt, "%f,%f", &e.x, &e.y) == 2) {
                 e.target = -1;
-            } else if (e.type == SDL_FINGERUP && sscanf(tgt, "%d", &e.finger) == 1 && n == 3) {
+            } else if (e.type == SDL_EVENT_FINGER_UP && sscanf(tgt, "%d", &e.finger) == 1 && n == 3) {
                 e.target = -2;   /* "F up FINGER" */
             } else {
                 ok = 0;
@@ -708,7 +723,7 @@ int touch_test_load(const char *path)
                     }
             }
         } else if (ok) {
-            ok = e.type == SDL_FINGERUP;
+            ok = e.type == SDL_EVENT_FINGER_UP;
             e.target = -2;   /* up where it is */
         }
         if (!ok) {
@@ -786,12 +801,12 @@ void touch_test_inject(long frame)
         SDL_Event ev;
         memset(&ev, 0, sizeof ev);
         ev.type = (Uint32)e->type;
-        ev.tfinger.timestamp = SDL_GetTicks();
-        ev.tfinger.touchId = 1;
-        ev.tfinger.fingerId = 100 + e->finger;
+        ev.tfinger.timestamp = SDL_GetTicksNS();
+        ev.tfinger.touchID = 1;
+        ev.tfinger.fingerID = (SDL_FingerID)(100 + e->finger);
         ev.tfinger.x = x / T.L.w;
         ev.tfinger.y = y / T.L.h;
-        ev.tfinger.pressure = e->type == SDL_FINGERUP ? 0.0f : 1.0f;
+        ev.tfinger.pressure = e->type == SDL_EVENT_FINGER_UP ? 0.0f : 1.0f;
         SDL_PushEvent(&ev);
     }
 }
@@ -807,6 +822,13 @@ typedef struct {
     Uint8 r, g, b, a;
 } rgba;
 
+/* As SDL_Vertex has it: 0..1 (SDL_FColor); the alpha rounded as it always was. */
+static SDL_FColor vertex_color(rgba c)
+{
+    return (SDL_FColor){c.r / 255.0f, c.g / 255.0f, c.b / 255.0f,
+                        (float)(c.a * alpha_pct / 100) / 255.0f};
+}
+
 static void tri(float x0, float y0, float x1, float y1, float x2, float y2, rgba c0, rgba c1,
                 rgba c2)
 {
@@ -816,9 +838,9 @@ static void tri(float x0, float y0, float x1, float y1, float x2, float y2, rgba
     v[0].position.x = x0, v[0].position.y = y0;
     v[1].position.x = x1, v[1].position.y = y1;
     v[2].position.x = x2, v[2].position.y = y2;
-    v[0].color = (SDL_Color){c0.r, c0.g, c0.b, (Uint8)(c0.a * alpha_pct / 100)};
-    v[1].color = (SDL_Color){c1.r, c1.g, c1.b, (Uint8)(c1.a * alpha_pct / 100)};
-    v[2].color = (SDL_Color){c2.r, c2.g, c2.b, (Uint8)(c2.a * alpha_pct / 100)};
+    v[0].color = vertex_color(c0);
+    v[1].color = vertex_color(c1);
+    v[2].color = vertex_color(c2);
     v[0].tex_coord.x = v[0].tex_coord.y = 0;
     v[1].tex_coord = v[2].tex_coord = v[0].tex_coord;
     n_verts += 3;
@@ -1033,17 +1055,17 @@ int touch_shot_sdl(SDL_Renderer *ren, SDL_Texture *frame, int w, int h, uint8_t 
     SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
     SDL_RenderClear(ren);
     touch_rect p = touch_picture_plain(w, h);
-    SDL_Rect dst = {p.x, p.y, p.w, p.h};
-    SDL_RenderCopy(ren, frame, NULL, &dst);
+    SDL_FRect dst = {(float)p.x, (float)p.y, (float)p.w, (float)p.h};
+    SDL_RenderTexture(ren, frame, NULL, &dst);
     const SDL_Vertex *v;
     int n = touch_geometry_for(w, h, p, &v);
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
     if (n)
         SDL_RenderGeometry(ren, NULL, v, n, NULL, 0);
-    int r = SDL_RenderReadPixels(ren, NULL, SDL_PIXELFORMAT_ARGB8888, bgrx, w * 4);
+    int r = render_read_bgrx(ren, bgrx, w, h);
     SDL_SetRenderTarget(ren, NULL);
     SDL_DestroyTexture(t);
-    return r ? -1 : 0;
+    return r;
 }
 
 /* ---- port: options (touch.h) ---- */

@@ -12,7 +12,7 @@
 #ifndef CT_PADTEST_H
 #define CT_PADTEST_H
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 void padtest_start(void);
 int padtest_active(void);

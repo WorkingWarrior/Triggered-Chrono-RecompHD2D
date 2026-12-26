@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 #include "qol.h"
 #include "settings.h"
@@ -83,7 +83,7 @@ double overlays_fps(void)
 
 static long play_frames, play_saved = -1, last_emu = -1;
 static char play_path[4096];
-static unsigned last_flush_ms;
+static uint64_t last_flush_ms;
 static int play_hooked;
 
 long overlays_playtime_frames(void) { return play_frames; }
@@ -183,10 +183,10 @@ int overlays_battery_percent(void)
 /* ---- the per-frame update ---- */
 
 static int batt = -1;
-static unsigned batt_at;
+static uint64_t batt_at;
 static int batt_polled;
 
-void overlays_update(unsigned ms, long emu_frames)
+void overlays_update(uint64_t ms, long emu_frames)
 {
     if (last_emu >= 0) {
         long d = emu_frames - last_emu;

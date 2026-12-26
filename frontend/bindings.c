@@ -9,20 +9,21 @@
 
 #include "input.h"
 
-static const SDL_GameControllerButton bindable[] = {
-    SDL_CONTROLLER_BUTTON_PADDLE1, SDL_CONTROLLER_BUTTON_PADDLE2, SDL_CONTROLLER_BUTTON_PADDLE3,
-    SDL_CONTROLLER_BUTTON_PADDLE4, SDL_CONTROLLER_BUTTON_MISC1,   SDL_CONTROLLER_BUTTON_TOUCHPAD,
+static const SDL_GamepadButton bindable[] = {
+    SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, SDL_GAMEPAD_BUTTON_LEFT_PADDLE1,   /* paddle1-4 */
+    SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2, SDL_GAMEPAD_BUTTON_LEFT_PADDLE2,
+    SDL_GAMEPAD_BUTTON_MISC1, SDL_GAMEPAD_BUTTON_TOUCHPAD,
 };
 #define N_BINDABLE (int)(sizeof bindable / sizeof *bindable)
 
 void bindings_defaults(bindings *b)
 {
     memset(b, 0, sizeof *b);
-    b->button[SDL_CONTROLLER_BUTTON_PADDLE2] = ACTION_QUICKSAVE;   /* L4 */
-    b->button[SDL_CONTROLLER_BUTTON_PADDLE1] = ACTION_QUICKLOAD;   /* R4 */
-    b->button[SDL_CONTROLLER_BUTTON_PADDLE4] = ACTION_FFWD;        /* L5 */
-    b->button[SDL_CONTROLLER_BUTTON_PADDLE3] = ACTION_MENU;        /* R5 */
-    b->button[SDL_CONTROLLER_BUTTON_MISC1] = ACTION_QUICKMENU;     /* the Deck's "..." button */
+    b->button[SDL_GAMEPAD_BUTTON_LEFT_PADDLE1] = ACTION_QUICKSAVE;   /* L4 */
+    b->button[SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1] = ACTION_QUICKLOAD;   /* R4 */
+    b->button[SDL_GAMEPAD_BUTTON_LEFT_PADDLE2] = ACTION_FFWD;        /* L5 */
+    b->button[SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2] = ACTION_MENU;        /* R5 */
+    b->button[SDL_GAMEPAD_BUTTON_MISC1] = ACTION_QUICKMENU;     /* the Deck's "..." button */
     for (int a = 0; a < ACTION_COUNT; a++)
         b->key[a] = SDL_SCANCODE_UNKNOWN;
     b->key[ACTION_QUICKSAVE] = SDL_SCANCODE_F6;
@@ -35,7 +36,7 @@ void bindings_defaults(bindings *b)
     b->key[ACTION_QUICKMENU] = SDL_SCANCODE_F1;
 }
 
-int bindings_bindable(SDL_GameControllerButton button)
+int bindings_bindable(SDL_GamepadButton button)
 {
     for (int k = 0; k < N_BINDABLE; k++)
         if (bindable[k] == button)
@@ -69,6 +70,29 @@ static void trim(char *s)
         s[--n] = 0;
 }
 
+/* SDL 2's key names that SDL 3 changed: read from settings.ini, never
+   written. AudioPlay was what SDL 2 on Linux called the play / pause key,
+   which SDL 3 reports as MediaPlayPause (not MediaPlay, as SDL's own
+   renaming has it). NULL: SDL 3 has no such key. */
+static const struct { const char *sdl2, *sdl3; } old_keys[] = {
+    {"AudioNext", "MediaTrackNext"}, {"AudioPrev", "MediaTrackPrevious"},
+    {"AudioStop", "MediaStop"}, {"AudioPlay", "MediaPlayPause"}, {"AudioMute", "Mute"},
+    {"AudioRewind", "MediaRewind"}, {"AudioFastForward", "MediaFastForward"},
+    {"WWW", NULL}, {"Mail", NULL}, {"Calculator", NULL}, {"Computer", NULL},
+    {"BrightnessDown", NULL}, {"BrightnessUp", NULL}, {"DisplaySwitch", NULL},
+    {"KBDIllumToggle", NULL}, {"KBDIllumDown", NULL}, {"KBDIllumUp", NULL},
+    {"App1", NULL}, {"App2", NULL},
+};
+
+void bindings_set_key(bindings *b, ct_action a, SDL_Scancode key)
+{
+    for (int o = 1; o < ACTION_COUNT; o++)   /* one action per key */
+        if (key != SDL_SCANCODE_UNKNOWN && b->key[o] == key)
+            b->key[o] = SDL_SCANCODE_UNKNOWN;
+    b->key[a] = key;
+    b->lost_key[a] = NULL;
+}
+
 int bindings_parse_line(bindings *b, const char *line)
 {
     char key[64], val[64];
@@ -81,7 +105,7 @@ int bindings_parse_line(bindings *b, const char *line)
     snprintf(val, sizeof val, "%s", eq + 1);
     trim(val);
     if (is_bind) {
-        SDL_GameControllerButton btn = SDL_GameControllerGetButtonFromString(key + 5);
+        SDL_GamepadButton btn = SDL_GetGamepadButtonFromString(key + 5);
         int a = action_parse(val);
         if (!bindings_bindable(btn) || a < 0) {
             fprintf(stderr, "ct: settings.ini: %s=%s: %s\n", key, val,
@@ -100,35 +124,46 @@ int bindings_parse_line(bindings *b, const char *line)
         return 1;
     }
     if (!SDL_strcasecmp(val, "none") || !val[0]) {
-        b->key[a] = SDL_SCANCODE_UNKNOWN;
+        bindings_set_key(b, (ct_action)a, SDL_SCANCODE_UNKNOWN);
         return 1;
     }
-    SDL_Scancode sc = SDL_GetScancodeFromName(val);
+    const char *name = val;
+    for (size_t k = 0; k < sizeof old_keys / sizeof *old_keys; k++)
+        if (!SDL_strcasecmp(val, old_keys[k].sdl2)) {
+            name = old_keys[k].sdl3;
+            if (!name) {
+                fprintf(stderr, "ct: settings.ini: %s=%s: SDL 3 can't read that key: not bound "
+                                "(the line is kept)\n", key, val);
+                b->key[a] = SDL_SCANCODE_UNKNOWN;
+                b->lost_key[a] = old_keys[k].sdl2;
+                return 1;
+            }
+        }
+    SDL_Scancode sc = SDL_GetScancodeFromName(name);
     if (sc == SDL_SCANCODE_UNKNOWN || key_taken(sc, (ct_action)a)) {
         fprintf(stderr, "ct: settings.ini: %s=%s: %s\n", key, val,
                 sc == SDL_SCANCODE_UNKNOWN ? "not a key name" : "that key is already used");
         return 1;
     }
-    for (int o = 1; o < ACTION_COUNT; o++)   /* one action per key */
-        if (o != a && b->key[o] == sc)
-            b->key[o] = SDL_SCANCODE_UNKNOWN;
-    b->key[a] = sc;
+    bindings_set_key(b, (ct_action)a, sc);
     return 1;
 }
 
 void bindings_write(const bindings *b, FILE *f)
 {
     for (int k = 0; k < N_BINDABLE; k++)
-        fprintf(f, "bind_%s=%s\n", SDL_GameControllerGetStringForButton(bindable[k]),
+        fprintf(f, "bind_%s=%s\n", SDL_GetGamepadStringForButton(bindable[k]),
                 action_name((ct_action)b->button[bindable[k]]));
     for (int a = 1; a < ACTION_COUNT; a++)
         fprintf(f, "key_%s=%s\n", action_name((ct_action)a),
-                b->key[a] == SDL_SCANCODE_UNKNOWN ? "none" : SDL_GetScancodeName(b->key[a]));
+                b->key[a] != SDL_SCANCODE_UNKNOWN ? SDL_GetScancodeName(b->key[a])
+                : b->lost_key[a]                  ? b->lost_key[a]
+                                                  : "none");
 }
 
-ct_action bindings_for_button(const bindings *b, SDL_GameControllerButton button)
+ct_action bindings_for_button(const bindings *b, SDL_GamepadButton button)
 {
-    if ((int)button < 0 || button >= SDL_CONTROLLER_BUTTON_MAX)
+    if ((int)button < 0 || button >= SDL_GAMEPAD_BUTTON_COUNT)
         return ACTION_NONE;
     return (ct_action)b->button[button];
 }
@@ -143,12 +178,12 @@ ct_action bindings_for_key(const bindings *b, SDL_Scancode key)
     return ACTION_NONE;
 }
 
-SDL_GameControllerButton bindings_button_of(const bindings *b, ct_action a)
+SDL_GamepadButton bindings_button_of(const bindings *b, ct_action a)
 {
     for (int k = 0; k < N_BINDABLE; k++)
         if (b->button[bindable[k]] == a && a != ACTION_NONE)
             return bindable[k];
-    return SDL_CONTROLLER_BUTTON_INVALID;
+    return SDL_GAMEPAD_BUTTON_INVALID;
 }
 
 bindings *bindings_current(void)
@@ -168,11 +203,11 @@ void binder_init(binder *s)
 }
 
 int binder_update(binder *s, const bindings *b,
-                  int (*button)(void *ctx, SDL_GameControllerButton b), void *ctx)
+                  int (*button)(void *ctx, SDL_GamepadButton b), void *ctx)
 {
     int n = 0;
     for (int k = 0; k < N_BINDABLE; k++) {
-        SDL_GameControllerButton btn = bindable[k];
+        SDL_GamepadButton btn = bindable[k];
         int d = button(ctx, btn) != 0;
         if (d == s->down[btn])
             continue;
@@ -189,7 +224,7 @@ int binder_update(binder *s, const bindings *b,
 void binder_release(binder *s, const bindings *b)
 {
     for (int k = 0; k < N_BINDABLE; k++) {
-        SDL_GameControllerButton btn = bindable[k];
+        SDL_GamepadButton btn = bindable[k];
         if (s->down[btn]) {
             s->down[btn] = 0;
             actions_emit(bindings_for_button(b, btn), 0);
@@ -199,11 +234,11 @@ void binder_release(binder *s, const bindings *b)
 
 /* Which action each held key started, so a rebind while held can't
    strand a hold. */
-static ct_action key_down[SDL_NUM_SCANCODES];
+static ct_action key_down[SDL_SCANCODE_COUNT];
 
 int bindings_key_event(const bindings *b, SDL_Scancode key, int down, int repeat)
 {
-    if ((unsigned)key >= SDL_NUM_SCANCODES)
+    if ((unsigned)key >= SDL_SCANCODE_COUNT)
         return 0;
     if (!down) {
         ct_action a = key_down[key];
@@ -224,7 +259,7 @@ int bindings_key_event(const bindings *b, SDL_Scancode key, int down, int repeat
 
 void bindings_keys_release(void)
 {
-    for (int k = 0; k < SDL_NUM_SCANCODES; k++)
+    for (int k = 0; k < SDL_SCANCODE_COUNT; k++)
         if (key_down[k] != ACTION_NONE) {
             ct_action a = key_down[k];
             key_down[k] = ACTION_NONE;
@@ -260,9 +295,9 @@ int bindings_cheatsheet(const bindings *b, cheat_row *out, int max)
         row_set(&out[n++], snes[k].what, snes[k].pad, snes[k].key);
     for (int a = ACTION_NONE + 1; a < ACTION_COUNT && n < max; a++) {
         char tok[24] = "";
-        SDL_GameControllerButton btn = bindings_button_of(b, (ct_action)a);
-        if (btn != SDL_CONTROLLER_BUTTON_INVALID)
-            snprintf(tok, sizeof tok, "[%s]", SDL_GameControllerGetStringForButton(btn));
+        SDL_GamepadButton btn = bindings_button_of(b, (ct_action)a);
+        if (btn != SDL_GAMEPAD_BUTTON_INVALID)
+            snprintf(tok, sizeof tok, "[%s]", SDL_GetGamepadStringForButton(btn));
         const char *key = b->key[a] != SDL_SCANCODE_UNKNOWN ? SDL_GetScancodeName(b->key[a]) : "";
         row_set(&out[n++], action_title((ct_action)a), tok, key);
     }

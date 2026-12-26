@@ -35,7 +35,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 /* What main.c lends: drawing, audio and pacing it owns. */
 typedef struct {

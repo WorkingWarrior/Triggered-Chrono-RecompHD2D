@@ -3,7 +3,7 @@
  *
  * On-screen touch controller for phones: a D-pad (8 directions, a finger
  * can slide between them), A/B/X/Y in the SNES diamond, L/R, Start and
- * Select. Multi-touch (SDL_FINGERDOWN/MOTION/UP, tracked by finger id);
+ * Select. Multi-touch (SDL_EVENT_FINGER_DOWN/MOTION/UP, tracked by finger id);
  * the output is SNES pad bits (input.h), ORed into pad 1 like the keyboard.
  *
  * Sizes are physical (millimetres, from the display's DPI), shrunk to fit.
@@ -26,7 +26,7 @@
 
 #include <stdint.h>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 typedef struct {
     int x, y, w, h;

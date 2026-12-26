@@ -167,13 +167,14 @@ void osd_sdl_draw(SDL_Renderer *ren, int x, int y, int scale, int tick)
         sdl.frames--;
     if (!sdl.tex)
         return;
-    SDL_Rect r = {x, y, sdl.w * scale / OSD_OS, sdl.h * scale / OSD_OS};
+    SDL_FRect r = {(float)x, (float)y, (float)(sdl.w * scale / OSD_OS),
+                   (float)(sdl.h * scale / OSD_OS)};
     /* As hd2d's final pass: the strip at 30% brightness, the mask white. */
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
     SDL_SetRenderDrawColor(ren, 0, 0, 0, (Uint8)(0.7f * a * 255.0f));
     SDL_RenderFillRect(ren, &r);
     SDL_SetTextureAlphaMod(sdl.tex, (Uint8)(a * 255.0f));
-    SDL_RenderCopy(ren, sdl.tex, NULL, &r);
+    SDL_RenderTexture(ren, sdl.tex, NULL, &r);
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
 }
 

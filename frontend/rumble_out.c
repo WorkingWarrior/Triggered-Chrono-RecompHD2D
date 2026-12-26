@@ -24,12 +24,12 @@ int rumble_level_scale(int l) { return l >= 0 && l < RUMBLE_LEVELS ? scales[l] :
 static int level = RUMBLE_LIGHT, log_on;
 
 static struct {
-    SDL_GameController *pad;
+    SDL_Gamepad *pad;
     rumble_pulse pulse[RUMBLE_PULSES];
     int n;
-    uint32_t test_until;
+    uint64_t test_until;
     uint16_t low, high;   /* last sent */
-    uint32_t sent;        /* when */
+    uint64_t sent;        /* when */
     int on;               /* the motors may be running */
 } slot[RUMBLE_PADS];
 
@@ -46,13 +46,20 @@ void rumble_out_set_level(int l)
 int rumble_out_level(void) { return level; }
 void rumble_out_set_log(int on) { log_on = on; }
 
-void rumble_mix(const rumble_pulse *p, int n, uint32_t now, uint16_t *low, uint16_t *high)
+/* The pad has impulse triggers with motors. */
+static int has_trigger_rumble(SDL_Gamepad *c)
+{
+    return SDL_GetBooleanProperty(SDL_GetGamepadProperties(c),
+                                  SDL_PROP_GAMEPAD_CAP_TRIGGER_RUMBLE_BOOLEAN, false);
+}
+
+void rumble_mix(const rumble_pulse *p, int n, uint64_t now, uint16_t *low, uint16_t *high)
 {
     unsigned lo = 0, hi = 0;
     for (int k = 0; k < n; k++) {
-        uint32_t t = now - p[k].start;
-        if ((int32_t)t < 0 || t >= p[k].ms)
+        if (now < p[k].start || now - p[k].start >= p[k].ms)
             continue;
+        uint32_t t = (uint32_t)(now - p[k].start);
         uint32_t hold = p[k].ms / 3 < HOLD_MS ? p[k].ms / 3 : HOLD_MS;
         /* full strength, then a straight fade to a quarter at the end */
         unsigned env = t < hold ? 1024 : 1024 - 768 * (t - hold) / (p[k].ms - hold);
@@ -66,16 +73,16 @@ void rumble_mix(const rumble_pulse *p, int n, uint32_t now, uint16_t *low, uint1
     *high = (uint16_t)hi;
 }
 
-static void motors(int s, uint16_t lo, uint16_t hi, uint32_t now)
+static void motors(int s, uint16_t lo, uint16_t hi, uint64_t now)
 {
-    SDL_GameController *c = slot[s].pad;
+    SDL_Gamepad *c = slot[s].pad;
     if (!c)
         return;
     if (!lo && !hi) {
         if (slot[s].on) {
-            SDL_GameControllerRumble(c, 0, 0, 0);
-            if (SDL_GameControllerHasRumbleTriggers(c))
-                SDL_GameControllerRumbleTriggers(c, 0, 0, 0);
+            SDL_RumbleGamepad(c, 0, 0, 0);
+            if (has_trigger_rumble(c))
+                SDL_RumbleGamepadTriggers(c, 0, 0, 0);
             if (log_on)
                 fprintf(stderr, "ct_sdl: rumble pad %d off\n", s + 1);
         }
@@ -87,19 +94,19 @@ static void motors(int s, uint16_t lo, uint16_t hi, uint32_t now)
                 ? abs((int)lo - slot[s].low) : abs((int)hi - slot[s].high);
     if (slot[s].on && d < CHANGE && now - slot[s].sent < RESEND_MS)
         return;
-    int r = SDL_GameControllerRumble(c, lo, hi, TIMEOUT_MS);
-    if (SDL_GameControllerHasRumbleTriggers(c))   /* impulse triggers: a share of the heavy motor */
-        SDL_GameControllerRumbleTriggers(c, lo / 3, lo / 3, TIMEOUT_MS);
+    bool ok = SDL_RumbleGamepad(c, lo, hi, TIMEOUT_MS);
+    if (has_trigger_rumble(c))   /* impulse triggers: a share of the heavy motor */
+        SDL_RumbleGamepadTriggers(c, lo / 3, lo / 3, TIMEOUT_MS);
     if (log_on && (!slot[s].on || d >= CHANGE))
         fprintf(stderr, "ct_sdl: rumble pad %d motors %u %u%s\n", s + 1, lo, hi,
-                r ? " (the pad has no rumble)" : "");
+                ok ? "" : " (the pad has no rumble)");
     slot[s].on = 1;
     slot[s].low = lo;
     slot[s].high = hi;
     slot[s].sent = now;
 }
 
-static void update(uint32_t now)
+static void update(uint64_t now)
 {
     for (int s = 0; s < RUMBLE_PADS; s++) {
         uint16_t lo, hi;
@@ -113,7 +120,7 @@ static void update(uint32_t now)
     }
 }
 
-static void add(int s, uint16_t lo, uint16_t hi, uint32_t ms, uint32_t now)
+static void add(int s, uint16_t lo, uint16_t hi, uint32_t ms, uint64_t now)
 {
     if (!slot[s].pad || (!lo && !hi))
         return;
@@ -130,7 +137,7 @@ static void add(int s, uint16_t lo, uint16_t hi, uint32_t ms, uint32_t now)
     slot[s].pulse[k] = (rumble_pulse){now, ms, lo, hi};
 }
 
-void rumble_out_set_pads(SDL_GameController *const pads[RUMBLE_PADS])
+void rumble_out_set_pads(SDL_Gamepad *const pads[RUMBLE_PADS])
 {
     for (int s = 0; s < RUMBLE_PADS; s++)
         if (slot[s].pad != pads[s]) {
@@ -144,13 +151,13 @@ void rumble_out_set_pads(SDL_GameController *const pads[RUMBLE_PADS])
 static void drop_pulses(void)
 {
     for (int s = 0; s < RUMBLE_PADS; s++)
-        if (!(slot[s].test_until && (int32_t)(slot[s].test_until - SDL_GetTicks()) > 0)) {
+        if (slot[s].test_until <= SDL_GetTicks()) {
             slot[s].n = 0;
             slot[s].test_until = 0;
         }
 }
 
-void rumble_out_frame(uint32_t now, int held)
+void rumble_out_frame(uint64_t now, int held)
 {
     rumble_ev ev[32];
     int n, scale = rumble_level_scale(level);
@@ -170,13 +177,13 @@ void rumble_out_frame(uint32_t now, int held)
     update(now);
 }
 
-void rumble_out_idle(uint32_t now)
+void rumble_out_idle(uint64_t now)
 {
     drop_pulses();
     update(now);
 }
 
-void rumble_out_test(uint32_t now)
+void rumble_out_test(uint64_t now)
 {
     int scale = rumble_level_scale(level ? level : RUMBLE_LIGHT);
     for (int s = 0; s < RUMBLE_PADS; s++)
@@ -192,10 +199,10 @@ void rumble_out_stop_all(void)
     for (int s = 0; s < RUMBLE_PADS; s++) {
         slot[s].n = 0;
         slot[s].test_until = 0;
-        if (slot[s].pad && slot[s].on && SDL_GameControllerGetAttached(slot[s].pad)) {
-            SDL_GameControllerRumble(slot[s].pad, 0, 0, 0);
-            if (SDL_GameControllerHasRumbleTriggers(slot[s].pad))
-                SDL_GameControllerRumbleTriggers(slot[s].pad, 0, 0, 0);
+        if (slot[s].pad && slot[s].on && SDL_GamepadConnected(slot[s].pad)) {
+            SDL_RumbleGamepad(slot[s].pad, 0, 0, 0);
+            if (has_trigger_rumble(slot[s].pad))
+                SDL_RumbleGamepadTriggers(slot[s].pad, 0, 0, 0);
         }
         slot[s].on = 0;
         slot[s].low = slot[s].high = 0;

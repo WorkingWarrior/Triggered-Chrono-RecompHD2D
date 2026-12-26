@@ -17,14 +17,14 @@ static long checks, fails;
         }                                                                \
     } while (0)
 
-static int held[SDL_CONTROLLER_BUTTON_MAX];
-static int axes[SDL_CONTROLLER_AXIS_MAX];
-static int button(void *ctx, SDL_GameControllerButton b) { (void)ctx; return held[b]; }
-static int axis(void *ctx, SDL_GameControllerAxis a) { (void)ctx; return axes[a]; }
+static int held[SDL_GAMEPAD_BUTTON_COUNT];
+static int axes[SDL_GAMEPAD_AXIS_COUNT];
+static int button(void *ctx, SDL_GamepadButton b) { (void)ctx; return held[b]; }
+static int axis(void *ctx, SDL_GamepadAxis a) { (void)ctx; return axes[a]; }
 
 int main(void)
 {
-    uint8_t keys[SDL_NUM_SCANCODES] = {0};
+    uint8_t keys[SDL_SCANCODE_COUNT] = {0};
     CHECK(input_keyboard(keys) == 0, "no keys, no buttons");
     keys[SDL_SCANCODE_Z] = keys[SDL_SCANCODE_RETURN] = keys[SDL_SCANCODE_LEFT] = 1;
     CHECK(input_keyboard(keys) == (PAD_B | PAD_START | PAD_LEFT), "Z Enter Left: $%04X",
@@ -36,16 +36,16 @@ int main(void)
           "X A S Q W RShift: $%04X", input_keyboard(keys));
 
     CHECK(input_controller(button, axis, NULL) == 0, "idle controller");
-    held[SDL_CONTROLLER_BUTTON_A] = held[SDL_CONTROLLER_BUTTON_Y] = 1;
-    held[SDL_CONTROLLER_BUTTON_DPAD_UP] = held[SDL_CONTROLLER_BUTTON_BACK] = 1;
+    held[SDL_GAMEPAD_BUTTON_SOUTH] = held[SDL_GAMEPAD_BUTTON_NORTH] = 1;
+    held[SDL_GAMEPAD_BUTTON_DPAD_UP] = held[SDL_GAMEPAD_BUTTON_BACK] = 1;
     CHECK(input_controller(button, axis, NULL) == (PAD_B | PAD_X | PAD_UP | PAD_SELECT),
           "south north up back: $%04X", input_controller(button, axis, NULL));
     memset(held, 0, sizeof held);
-    axes[SDL_CONTROLLER_AXIS_LEFTX] = 30000;
-    axes[SDL_CONTROLLER_AXIS_LEFTY] = -30000;
+    axes[SDL_GAMEPAD_AXIS_LEFTX] = 30000;
+    axes[SDL_GAMEPAD_AXIS_LEFTY] = -30000;
     CHECK(input_controller(button, axis, NULL) == (PAD_RIGHT | PAD_UP), "stick up-right");
-    axes[SDL_CONTROLLER_AXIS_LEFTX] = 8000;
-    axes[SDL_CONTROLLER_AXIS_LEFTY] = 0;
+    axes[SDL_GAMEPAD_AXIS_LEFTX] = 8000;
+    axes[SDL_GAMEPAD_AXIS_LEFTY] = 0;
     CHECK(input_controller(button, axis, NULL) == 0, "inside the dead zone");
 
     /* key_filter: Steam Input sends Return with A and Escape with B. */

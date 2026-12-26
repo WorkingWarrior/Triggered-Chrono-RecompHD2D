@@ -28,15 +28,15 @@ static const char *const token_name[T_COUNT] = {
     "a", "b", "x", "y", "back", "start", "guide", "l1", "r1", "l2", "r2", "l3", "r3", "dpad",
     "paddle1", "paddle2", "paddle3", "paddle4", "misc1", "touchpad",
 };
-static const SDL_GameControllerButton token_button[T_COUNT] = {
-    SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B, SDL_CONTROLLER_BUTTON_X,
-    SDL_CONTROLLER_BUTTON_Y, SDL_CONTROLLER_BUTTON_BACK, SDL_CONTROLLER_BUTTON_START,
-    SDL_CONTROLLER_BUTTON_GUIDE, SDL_CONTROLLER_BUTTON_LEFTSHOULDER,
-    SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, SDL_CONTROLLER_BUTTON_INVALID,
-    SDL_CONTROLLER_BUTTON_INVALID, SDL_CONTROLLER_BUTTON_LEFTSTICK,
-    SDL_CONTROLLER_BUTTON_RIGHTSTICK, SDL_CONTROLLER_BUTTON_DPAD_UP,
-    SDL_CONTROLLER_BUTTON_PADDLE1, SDL_CONTROLLER_BUTTON_PADDLE2, SDL_CONTROLLER_BUTTON_PADDLE3,
-    SDL_CONTROLLER_BUTTON_PADDLE4, SDL_CONTROLLER_BUTTON_MISC1, SDL_CONTROLLER_BUTTON_TOUCHPAD,
+static const SDL_GamepadButton token_button[T_COUNT] = {
+    SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST,
+    SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_START,
+    SDL_GAMEPAD_BUTTON_GUIDE, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,
+    SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, SDL_GAMEPAD_BUTTON_INVALID,
+    SDL_GAMEPAD_BUTTON_INVALID, SDL_GAMEPAD_BUTTON_LEFT_STICK,
+    SDL_GAMEPAD_BUTTON_RIGHT_STICK, SDL_GAMEPAD_BUTTON_DPAD_UP,
+    SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2,
+    SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, SDL_GAMEPAD_BUTTON_MISC1, SDL_GAMEPAD_BUTTON_TOUCHPAD,
 };
 
 typedef struct {
@@ -134,14 +134,14 @@ int glyphs_family(int type, uint16_t vendor, uint16_t product, const char *name,
         }
     }
     switch (type) {
-    case SDL_CONTROLLER_TYPE_PS3:
-    case SDL_CONTROLLER_TYPE_PS4:
-    case SDL_CONTROLLER_TYPE_PS5:
+    case SDL_GAMEPAD_TYPE_PS3:
+    case SDL_GAMEPAD_TYPE_PS4:
+    case SDL_GAMEPAD_TYPE_PS5:
         return GLYPHS_PLAYSTATION;
-    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO:
-    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
-    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
-    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
         return GLYPHS_SWITCH;
     default:
         break;
@@ -152,7 +152,7 @@ int glyphs_family(int type, uint16_t vendor, uint16_t product, const char *name,
         return GLYPHS_STEAM_DECK;
     if (name && strstr(name, "Steam Controller"))
         return GLYPHS_STEAM_CONTROLLER;
-    if (type == SDL_CONTROLLER_TYPE_XBOX360 || type == SDL_CONTROLLER_TYPE_XBOXONE)
+    if (type == SDL_GAMEPAD_TYPE_XBOX360 || type == SDL_GAMEPAD_TYPE_XBOXONE)
         return GLYPHS_XBOX;
     if (vendor == 0x054c)   /* Sony */
         return GLYPHS_PLAYSTATION;
@@ -161,12 +161,12 @@ int glyphs_family(int type, uint16_t vendor, uint16_t product, const char *name,
     return GLYPHS_XBOX;
 }
 
-int glyphs_family_of(SDL_GameController *pad)
+int glyphs_family_of(SDL_Gamepad *pad)
 {
     if (!pad)
         return GLYPHS_KEYBOARD;
-    return glyphs_family(SDL_GameControllerGetType(pad), SDL_GameControllerGetVendor(pad),
-                         SDL_GameControllerGetProduct(pad), SDL_GameControllerName(pad),
+    return glyphs_family(SDL_GetGamepadType(pad), SDL_GetGamepadVendor(pad),
+                         SDL_GetGamepadProduct(pad), SDL_GetGamepadName(pad),
                          device_kind() == DEVICE_STEAM_DECK);
 }
 
@@ -264,7 +264,7 @@ static const uint8_t *button_glyph(int set, int t, const char **label)
         if (keyboard_for[t])
             return key_glyph(keyboard_for[t], label);
         /* A bound button: the key of its action. */
-        ct_action a = token_button[t] == SDL_CONTROLLER_BUTTON_INVALID
+        ct_action a = token_button[t] == SDL_GAMEPAD_BUTTON_INVALID
                           ? ACTION_NONE
                           : bindings_for_button(bindings_current(), token_button[t]);
         SDL_Scancode k = a != ACTION_NONE ? bindings_current()->key[a] : SDL_SCANCODE_UNKNOWN;
@@ -293,9 +293,9 @@ const uint8_t *glyphs_lookup_in(int set, const char *token, const char **label)
                 if (b->key[a] != SDL_SCANCODE_UNKNOWN)
                     return key_glyph(SDL_GetScancodeName(b->key[a]), label);
             } else {
-                SDL_GameControllerButton btn = bindings_button_of(b, (ct_action)a);
+                SDL_GamepadButton btn = bindings_button_of(b, (ct_action)a);
                 for (int t = 0; t < T_COUNT; t++)
-                    if (btn != SDL_CONTROLLER_BUTTON_INVALID && token_button[t] == btn)
+                    if (btn != SDL_GAMEPAD_BUTTON_INVALID && token_button[t] == btn)
                         return button_glyph(set, t, label);
             }
             *label = action_title((ct_action)a);   /* not bound on this device */

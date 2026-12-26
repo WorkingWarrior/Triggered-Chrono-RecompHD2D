@@ -11,7 +11,7 @@
 #ifndef CT_UI_BACKEND_H
 #define CT_UI_BACKEND_H
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 #include "imgui.h"
 

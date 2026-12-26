@@ -3,14 +3,14 @@
  *
  * Handheld controls (docs/HANDHELD.md) through a real SDL game controller:
  * an SDL virtual joystick shaped like the Xbox-style pad Steam Input
- * presents for a Steam Deck or ROG Ally, opened with SDL_GameControllerOpen.
+ * presents for a Steam Deck or ROG Ally, opened with SDL_OpenGamepad.
  * Checks the SNES mapping (input_controller), the View+Menu quit combo
  * (quit_combo_*) and the device checks (device.h). No ROM, no window. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 #include "device.h"
 #include "input.h"
@@ -28,41 +28,41 @@ static long checks, fails;
     } while (0)
 
 static SDL_Joystick *joy;
-static SDL_GameController *pad;
+static SDL_Gamepad *pad;
 
-static int pad_button(void *ctx, SDL_GameControllerButton b)
+static int pad_button(void *ctx, SDL_GamepadButton b)
 {
-    return SDL_GameControllerGetButton(ctx, b);
+    return SDL_GetGamepadButton(ctx, b);
 }
 
-static int pad_axis(void *ctx, SDL_GameControllerAxis a)
+static int pad_axis(void *ctx, SDL_GamepadAxis a)
 {
-    return SDL_GameControllerGetAxis(ctx, a);
+    return SDL_GetGamepadAxis(ctx, a);
 }
 
-static void press(SDL_GameControllerButton b, int down)
+static void press(SDL_GamepadButton b, int down)
 {
-    SDL_JoystickSetVirtualButton(joy, b, down ? SDL_PRESSED : SDL_RELEASED);
+    SDL_SetJoystickVirtualButton(joy, b, down != 0);
 }
 
 static void release_all(void)
 {
-    for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX; b++)
+    for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; b++)
         press(b, 0);
-    for (int a = 0; a < SDL_CONTROLLER_AXIS_MAX; a++)
-        SDL_JoystickSetVirtualAxis(joy, a, 0);
+    for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; a++)
+        SDL_SetJoystickVirtualAxis(joy, a, 0);
 }
 
 static uint16_t read_pad(void)
 {
-    SDL_GameControllerUpdate();
+    SDL_UpdateGamepads();
     return input_controller(pad_button, pad_axis, pad);
 }
 
 /* One frame of the frontend: the combo, then the pad unless masked. */
 static int frame(quit_combo *q, long f, uint16_t *game)
 {
-    SDL_GameControllerUpdate();
+    SDL_UpdateGamepads();
     int r = quit_combo_update(q, f, pad_button, pad);
     *game = quit_combo_masks(q) ? 0 : input_controller(pad_button, pad_axis, pad);
     return r;
@@ -70,48 +70,47 @@ static int frame(quit_combo *q, long f, uint16_t *game)
 
 int main(void)
 {
-    if (SDL_Init(SDL_INIT_GAMECONTROLLER)) {
+    if (!SDL_Init(SDL_INIT_GAMEPAD)) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
     SDL_VirtualJoystickDesc d;
-    memset(&d, 0, sizeof d);
-    d.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
-    d.type = SDL_JOYSTICK_TYPE_GAMECONTROLLER;
-    d.naxes = SDL_CONTROLLER_AXIS_MAX;
-    d.nbuttons = SDL_CONTROLLER_BUTTON_MAX;
+    SDL_INIT_INTERFACE(&d);
+    d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    d.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
     d.vendor_id = 0x28de;    /* Valve: Steam Input's virtual pad */
     d.product_id = 0x11ff;
     d.name = "Steam Virtual Gamepad (test)";
-    int idx = SDL_JoystickAttachVirtualEx(&d);
-    CHECK(idx >= 0, "SDL_JoystickAttachVirtualEx: %s", SDL_GetError());
-    if (idx < 0)
+    SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
+    CHECK(id != 0, "SDL_AttachVirtualJoystick: %s", SDL_GetError());
+    if (!id)
         return 1;
-    CHECK(SDL_IsGameController(idx), "the virtual pad is a game controller");
-    pad = SDL_GameControllerOpen(idx);
-    joy = pad ? SDL_GameControllerGetJoystick(pad) : NULL;
-    CHECK(pad && joy, "SDL_GameControllerOpen: %s", SDL_GetError());
+    CHECK(SDL_IsGamepad(id), "the virtual pad is a game controller");
+    pad = SDL_OpenGamepad(id);
+    joy = pad ? SDL_GetGamepadJoystick(pad) : NULL;
+    CHECK(pad && joy, "SDL_OpenGamepad: %s", SDL_GetError());
     if (!pad)
         return 1;
-    fprintf(stderr, "test_handheld: \"%s\"\n", SDL_GameControllerName(pad));
+    fprintf(stderr, "test_handheld: \"%s\"\n", SDL_GetGamepadName(pad));
 
     /* The mapping, button by button: Deck/Ally labels -> SNES. */
-    static const struct { SDL_GameControllerButton b; uint16_t bit; const char *what; } map[] = {
-        {SDL_CONTROLLER_BUTTON_A, PAD_B, "A (bottom) = SNES B"},
-        {SDL_CONTROLLER_BUTTON_B, PAD_A, "B (right) = SNES A"},
-        {SDL_CONTROLLER_BUTTON_X, PAD_Y, "X (left) = SNES Y"},
-        {SDL_CONTROLLER_BUTTON_Y, PAD_X, "Y (top) = SNES X"},
-        {SDL_CONTROLLER_BUTTON_START, PAD_START, "Menu = Start"},
-        {SDL_CONTROLLER_BUTTON_BACK, PAD_SELECT, "View = Select"},
-        {SDL_CONTROLLER_BUTTON_LEFTSHOULDER, PAD_L, "L1 = L"},
-        {SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, PAD_R, "R1 = R"},
-        {SDL_CONTROLLER_BUTTON_DPAD_UP, PAD_UP, "d-pad up"},
-        {SDL_CONTROLLER_BUTTON_DPAD_DOWN, PAD_DOWN, "d-pad down"},
-        {SDL_CONTROLLER_BUTTON_DPAD_LEFT, PAD_LEFT, "d-pad left"},
-        {SDL_CONTROLLER_BUTTON_DPAD_RIGHT, PAD_RIGHT, "d-pad right"},
-        {SDL_CONTROLLER_BUTTON_LEFTSTICK, 0, "L3: no SNES button (aspect)"},
-        {SDL_CONTROLLER_BUTTON_RIGHTSTICK, 0, "R3: no SNES button (look)"},
-        {SDL_CONTROLLER_BUTTON_GUIDE, 0, "Steam / guide: not the game's"},
+    static const struct { SDL_GamepadButton b; uint16_t bit; const char *what; } map[] = {
+        {SDL_GAMEPAD_BUTTON_SOUTH, PAD_B, "A (bottom) = SNES B"},
+        {SDL_GAMEPAD_BUTTON_EAST, PAD_A, "B (right) = SNES A"},
+        {SDL_GAMEPAD_BUTTON_WEST, PAD_Y, "X (left) = SNES Y"},
+        {SDL_GAMEPAD_BUTTON_NORTH, PAD_X, "Y (top) = SNES X"},
+        {SDL_GAMEPAD_BUTTON_START, PAD_START, "Menu = Start"},
+        {SDL_GAMEPAD_BUTTON_BACK, PAD_SELECT, "View = Select"},
+        {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, PAD_L, "L1 = L"},
+        {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, PAD_R, "R1 = R"},
+        {SDL_GAMEPAD_BUTTON_DPAD_UP, PAD_UP, "d-pad up"},
+        {SDL_GAMEPAD_BUTTON_DPAD_DOWN, PAD_DOWN, "d-pad down"},
+        {SDL_GAMEPAD_BUTTON_DPAD_LEFT, PAD_LEFT, "d-pad left"},
+        {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, PAD_RIGHT, "d-pad right"},
+        {SDL_GAMEPAD_BUTTON_LEFT_STICK, 0, "L3: no SNES button (aspect)"},
+        {SDL_GAMEPAD_BUTTON_RIGHT_STICK, 0, "R3: no SNES button (look)"},
+        {SDL_GAMEPAD_BUTTON_GUIDE, 0, "Steam / guide: not the game's"},
     };
     release_all();
     CHECK(read_pad() == 0, "idle pad: $%04X", read_pad());
@@ -121,13 +120,13 @@ int main(void)
         CHECK(got == map[k].bit, "%s: $%04X, expected $%04X", map[k].what, got, map[k].bit);
         press(map[k].b, 0);
     }
-    SDL_JoystickSetVirtualAxis(joy, SDL_CONTROLLER_AXIS_LEFTX, -32000);
+    SDL_SetJoystickVirtualAxis(joy, SDL_GAMEPAD_AXIS_LEFTX, -32000);
     CHECK(read_pad() == PAD_LEFT, "left stick left: $%04X", read_pad());
-    SDL_JoystickSetVirtualAxis(joy, SDL_CONTROLLER_AXIS_LEFTX, 0);
-    SDL_JoystickSetVirtualAxis(joy, SDL_CONTROLLER_AXIS_LEFTY, 32000);
+    SDL_SetJoystickVirtualAxis(joy, SDL_GAMEPAD_AXIS_LEFTX, 0);
+    SDL_SetJoystickVirtualAxis(joy, SDL_GAMEPAD_AXIS_LEFTY, 32000);
     CHECK(read_pad() == PAD_DOWN, "left stick down: $%04X", read_pad());
-    SDL_JoystickSetVirtualAxis(joy, SDL_CONTROLLER_AXIS_LEFTY, 0);
-    SDL_JoystickSetVirtualAxis(joy, SDL_CONTROLLER_AXIS_RIGHTX, 32000);
+    SDL_SetJoystickVirtualAxis(joy, SDL_GAMEPAD_AXIS_LEFTY, 0);
+    SDL_SetJoystickVirtualAxis(joy, SDL_GAMEPAD_AXIS_RIGHTX, 32000);
     CHECK(read_pad() == 0, "right stick: not movement");
     release_all();
 
@@ -136,9 +135,9 @@ int main(void)
     uint16_t game;
     long f = 1000;
     quit_combo_init(&q);
-    press(SDL_CONTROLLER_BUTTON_BACK, 1);
+    press(SDL_GAMEPAD_BUTTON_BACK, 1);
     CHECK(frame(&q, f++, &game) == QUIT_NONE && game == PAD_SELECT, "View alone is Select");
-    press(SDL_CONTROLLER_BUTTON_START, 1);
+    press(SDL_GAMEPAD_BUTTON_START, 1);
     int r = QUIT_NONE, frames = 0;
     uint16_t leaked = 0;
     while (r == QUIT_NONE && frames < 1000) {
@@ -149,55 +148,55 @@ int main(void)
     CHECK(r == QUIT_ASK, "holding View+Menu asks to quit (%d)", r);
     CHECK(frames == QUIT_HOLD_FRAMES + 1, "after 2 s: %d frames", frames);
     CHECK(!leaked, "View+Menu held: nothing reaches the game ($%04X)", leaked);
-    press(SDL_CONTROLLER_BUTTON_BACK, 0);
-    press(SDL_CONTROLLER_BUTTON_START, 0);
+    press(SDL_GAMEPAD_BUTTON_BACK, 0);
+    press(SDL_GAMEPAD_BUTTON_START, 0);
     for (int k = 0; k < 30; k++)
         CHECK(frame(&q, f++, &game) == QUIT_NONE && !game, "asking: waits, game masked");
-    press(SDL_CONTROLLER_BUTTON_A, 1);
+    press(SDL_GAMEPAD_BUTTON_SOUTH, 1);
     CHECK(frame(&q, f++, &game) == QUIT_YES && !game, "A quits, and A doesn't reach the game");
 
     /* Cancel with B; the B press stays masked until released. */
     release_all();
     quit_combo_init(&q);
-    press(SDL_CONTROLLER_BUTTON_BACK, 1);
-    press(SDL_CONTROLLER_BUTTON_START, 1);
+    press(SDL_GAMEPAD_BUTTON_BACK, 1);
+    press(SDL_GAMEPAD_BUTTON_START, 1);
     for (r = QUIT_NONE, frames = 0; r == QUIT_NONE && frames < 1000; frames++)
         r = frame(&q, f++, &game);
     CHECK(r == QUIT_ASK, "asks again");
     release_all();
     frame(&q, f++, &game);
-    press(SDL_CONTROLLER_BUTTON_B, 1);
+    press(SDL_GAMEPAD_BUTTON_EAST, 1);
     CHECK(frame(&q, f++, &game) == QUIT_CANCEL && !game, "B goes back to the game");
     CHECK(frame(&q, f++, &game) == QUIT_NONE && !game, "B still held: masked");
-    press(SDL_CONTROLLER_BUTTON_B, 0);
+    press(SDL_GAMEPAD_BUTTON_EAST, 0);
     frame(&q, f++, &game);
-    press(SDL_CONTROLLER_BUTTON_B, 1);
+    press(SDL_GAMEPAD_BUTTON_EAST, 1);
     CHECK(frame(&q, f++, &game) == QUIT_NONE && game == PAD_A, "a new B press is SNES A");
     release_all();
 
     /* A short View+Menu press does nothing, and nothing leaks. */
     frame(&q, f++, &game);
-    press(SDL_CONTROLLER_BUTTON_BACK, 1);
-    press(SDL_CONTROLLER_BUTTON_START, 1);
+    press(SDL_GAMEPAD_BUTTON_BACK, 1);
+    press(SDL_GAMEPAD_BUTTON_START, 1);
     leaked = 0;
     for (int k = 0; k < 60; k++) {
         CHECK(frame(&q, f++, &game) == QUIT_NONE, "1 s hold: no question");
         leaked |= game;
     }
-    press(SDL_CONTROLLER_BUTTON_START, 0);
+    press(SDL_GAMEPAD_BUTTON_START, 0);
     frame(&q, f++, &game);
     leaked |= game;
     CHECK(!leaked, "early release: masked until both are up ($%04X)", leaked);
-    press(SDL_CONTROLLER_BUTTON_BACK, 0);
+    press(SDL_GAMEPAD_BUTTON_BACK, 0);
     frame(&q, f++, &game);
-    press(SDL_CONTROLLER_BUTTON_Y, 1);
+    press(SDL_GAMEPAD_BUTTON_NORTH, 1);
     CHECK(frame(&q, f++, &game) == QUIT_NONE && game == PAD_X, "then input is back");
     release_all();
 
     /* No answer: the question times out. */
     quit_combo_init(&q);
-    press(SDL_CONTROLLER_BUTTON_BACK, 1);
-    press(SDL_CONTROLLER_BUTTON_START, 1);
+    press(SDL_GAMEPAD_BUTTON_BACK, 1);
+    press(SDL_GAMEPAD_BUTTON_START, 1);
     for (r = QUIT_NONE, frames = 0; r == QUIT_NONE && frames < 1000; frames++)
         r = frame(&q, f++, &game);
     release_all();
@@ -227,8 +226,8 @@ int main(void)
     setenv("SteamDeck", "1", 1);
     CHECK(device_game_mode(&why) && !strcmp(why, "SteamDeck=1"), "SteamDeck=1");
 
-    SDL_GameControllerClose(pad);
-    SDL_JoystickDetachVirtual(idx);
+    SDL_CloseGamepad(pad);
+    SDL_DetachVirtualJoystick(id);
     SDL_Quit();
     printf("test_handheld: %ld checks, %ld failures\n", checks, fails);
     return fails ? 1 : 0;
