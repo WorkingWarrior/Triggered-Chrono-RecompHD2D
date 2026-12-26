@@ -43,6 +43,8 @@ def main(argv):
              f'{mark}\n#pragma once\n#include <stdint.h>\n']
     with tempfile.TemporaryDirectory() as tmp:
         for n in names:
+            if n.endswith('.glsl'):   # included by the others
+                continue
             spv = os.path.join(tmp, 'out.spv')
             subprocess.run(['glslangValidator', '-V', '--target-env', 'vulkan1.0', '-o', spv,
                             os.path.join(SRC, n)], check=True, stdout=subprocess.DEVNULL)

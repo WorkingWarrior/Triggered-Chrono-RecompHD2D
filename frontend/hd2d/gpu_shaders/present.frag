@@ -2,21 +2,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // SDL_GPU backend (hd2d_gpu.c), pass 2, at the output size: upscale.frag's
-// sharp bilinear upscale and final.frag's grade, vignette, grain, message
+// sharp bilinear upscale and final.frag's bloom, grade, vignette, grain, message
 // and debug views. The UI is put back sharp and ungraded. Not ported yet:
-// depth of field, bloom, tilt, side fill (the bars are black), HD text.
+// depth of field, tilt, side fill (the bars are black), HD text.
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "sharp.glsl"
 
 layout(set = 2, binding = 0) uniform sampler2D uLit;    // linear: lit picture, a = depth
 layout(set = 2, binding = 1) uniform sampler2D uMat;    // nearest: r = UI, b = class / 8
 layout(set = 2, binding = 2) uniform sampler2D uOrig;   // nearest: the console's frame
 layout(set = 2, binding = 3) uniform sampler2D uOsd;    // nearest: message mask
+layout(set = 2, binding = 4) uniform sampler2D uBloomA; // linear: quarter size
+layout(set = 2, binding = 5) uniform sampler2D uBloomB; // linear: eighth size
 layout(std140, set = 3, binding = 0) uniform Params {
     vec4 uRect;       // picture rectangle in output pixels: x, y, w, h (top-left origin)
     vec4 uOsdRect;    // the message's
     float uExposure, uSaturation, uContrast, uVignette;
     float uGrain, uSplit, uTime, uOsdAlpha;   // uOsdAlpha 0: no message
     int uEffects, uDebug;   // uDebug: 0 off, 1 classes, 2 depth, 4 split compare
+    float uBloom;
 };
 
 layout(location = 0) out vec4 oColor;
@@ -24,17 +29,6 @@ layout(location = 0) out vec4 oColor;
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 
 float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
-
-// upscale.frag's: crisp pixels, smooth only on the edge between two.
-vec2 sharpUV(vec2 uv, vec2 size, vec2 scale)
-{
-    vec2 texel = uv * size;
-    vec2 base = floor(texel);
-    vec2 centerDist = fract(texel) - 0.5;
-    vec2 range = 0.5 - 0.5 / scale;
-    vec2 f = (centerDist - clamp(centerDist, -range, range)) * scale + 0.5;
-    return (base + f) / size;
-}
 
 vec3 classColor(float c)
 {
@@ -87,7 +81,9 @@ vec3 shade(vec2 fc)
     }
     if (uEffects == 0 || mat.r > 0.5)   // effects off, or UI: the plain upscaled picture
         return scene.rgb;
-    vec3 c = grade(scene.rgb, uv);
+    vec3 c = scene.rgb;
+    c += uBloom * (texture(uBloomA, uv).rgb * 0.6 + texture(uBloomB, uv).rgb * 0.8);
+    c = grade(c, uv);
     c += (hash(fc + fract(uTime) * 61.0) - 0.5) * uGrain;
     return clamp(c, 0.0, 1.0);
 }

@@ -16,6 +16,8 @@ typedef struct {
     int ui_z;                         /* z level that is UI, -1: none */
     float relief, shadow, ao, rim, haze, point_light;   /* scaled by the scene's share of the picture */
     float exposure, saturation, contrast, vignette, grain, split;
+    float bloom, bloom_threshold;
+    int bloom_quarter_only;           /* one bloom level, read for both */
     int effects, debug;
     float time;                       /* the grain's seed, 0..1 */
     float osd_alpha;                  /* 0: no message */

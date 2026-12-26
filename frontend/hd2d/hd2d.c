@@ -2487,6 +2487,9 @@ void hd2d_frame_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_pp
     f->vignette = s->vignette;
     f->grain = s->grain;
     f->split = s->split;
+    f->bloom = s->bloom;
+    f->bloom_threshold = s->bloom_threshold;
+    f->bloom_quarter_only = s->bloom_quarter_only;
     f->effects = s->effects;
     f->debug = debug_view;
     f->time = (float)(g.frame % 997) / 997.0f;

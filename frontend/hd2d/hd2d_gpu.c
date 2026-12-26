@@ -1,10 +1,9 @@
 /* SPDX-FileCopyrightText: 2026 jerbanpls
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * The SDL_GPU backend (hd2d_gpu.h). Every target but the swapchain and the
- * screenshots' is the console's size, so a resized window needs nothing
- * remade here: SDL remakes the swapchain, and each frame is laid out for the
- * size its swapchain texture has. */
+ * The SDL_GPU backend (hd2d_gpu.h). Each frame is laid out for the size its
+ * swapchain texture has (SDL remakes the swapchain when the window is
+ * resized); only the bloom targets are remade here, for the picture's size. */
 #include "hd2d_gpu.h"
 
 #include <stdio.h>
@@ -40,18 +39,27 @@ typedef struct {
 } layers_params;
 
 typedef struct {
+    float size[2], pic[2];
+    float threshold, pad[3];
+} bright_params;
+
+typedef struct {
     float rect[4], osd_rect[4];
     float exposure, saturation, contrast, vignette;
     float grain, split, time, osd_alpha;
-    Sint32 effects, debug, pad[2];
+    Sint32 effects, debug;
+    float bloom, pad;
 } present_params;
 
 static struct {
     SDL_GPUDevice *dev;
     SDL_Window *win;   /* claimed */
-    SDL_GPUGraphicsPipeline *p_emit, *p_gauss, *p_layers, *p_window, *p_shot;
+    SDL_GPUGraphicsPipeline *p_emit, *p_gauss, *p_layers, *p_bright, *p_window, *p_shot;
     SDL_GPUTexture *t_color, *t_layer, *t_lit, *t_mat, *t_osd;
     SDL_GPUTexture *t_emit[2];   /* the light map, and its blur's scratch */
+    /* Bloom: a quarter and an eighth of the picture's size, each with a scratch. */
+    SDL_GPUTexture *t_quarter[2], *t_eighth[2];
+    int pic_w, pic_h;   /* the picture they are for */
     SDL_GPUSampler *nearest, *linear;
     SDL_GPUTransferBuffer *upload;
     /* The frame between hd2d_gpu_begin and hd2d_gpu_end. */
@@ -125,19 +133,22 @@ static int make_pipelines(void)
     SDL_GPUShader *gauss = make_shader(spv_gauss_frag, sizeof spv_gauss_frag,
                                        SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
     SDL_GPUShader *present = make_shader(spv_present_frag, sizeof spv_present_frag,
-                                         SDL_GPU_SHADERSTAGE_FRAGMENT, 4, 1);
+                                         SDL_GPU_SHADERSTAGE_FRAGMENT, 6, 1);
+    SDL_GPUShader *bright = make_shader(spv_bright_frag, sizeof spv_bright_frag,
+                                        SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
     const SDL_GPUTextureFormat gbuf[2] = {LIT_FORMAT, MAT_FORMAT}, shot = SHOT_FORMAT;
     const SDL_GPUTextureFormat swap = SDL_GetGPUSwapchainTextureFormat(g.dev, g.win);
-    if (vs && emit && gauss && layers && present) {
+    if (vs && emit && gauss && layers && bright && present) {
         g.p_emit = make_pipeline(vs, emit, gbuf, 1);
         g.p_gauss = g.p_emit ? make_pipeline(vs, gauss, gbuf, 1) : NULL;
         g.p_layers = !g.p_gauss ? NULL : make_pipeline(vs, layers, gbuf, 2);
-        g.p_window = g.p_layers ? make_pipeline(vs, present, &swap, 1) : NULL;
+        g.p_bright = g.p_layers ? make_pipeline(vs, bright, gbuf, 1) : NULL;
+        g.p_window = g.p_bright ? make_pipeline(vs, present, &swap, 1) : NULL;
         g.p_shot = g.p_window ? make_pipeline(vs, present, &shot, 1) : NULL;
     }
     /* The pipelines keep what they need. (Releasing NULL would replace the
        error the caller reports.) */
-    SDL_GPUShader *made[] = {vs, emit, gauss, layers, present};
+    SDL_GPUShader *made[] = {vs, emit, gauss, layers, bright, present};
     for (size_t k = 0; k < sizeof made / sizeof *made; k++)
         if (made[k])
             SDL_ReleaseGPUShader(g.dev, made[k]);
@@ -196,6 +207,38 @@ bad:
     return -1;
 }
 
+static void bloom_free(void)
+{
+    SDL_GPUTexture *t[] = {g.t_quarter[0], g.t_quarter[1], g.t_eighth[0], g.t_eighth[1]};
+    for (size_t k = 0; k < sizeof t / sizeof *t; k++)
+        if (t[k])
+            SDL_ReleaseGPUTexture(g.dev, t[k]);
+    memset(g.t_quarter, 0, sizeof g.t_quarter);
+    memset(g.t_eighth, 0, sizeof g.t_eighth);
+    g.pic_w = g.pic_h = 0;
+}
+
+static int part(int size, int div) { return size / div < 1 ? 1 : size / div; }
+
+/* The bloom targets follow the picture's size. */
+static int bloom_resize(int pw, int ph)
+{
+    if (pw == g.pic_w && ph == g.pic_h)
+        return 0;
+    bloom_free();   /* (SDL waits for the frames still using them) */
+    const SDL_GPUTextureUsageFlags use =
+        SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    for (int k = 0; k < 2; k++)
+        if (!(g.t_quarter[k] = make_tex(LIT_FORMAT, use, part(pw, 4), part(ph, 4))) ||
+            !(g.t_eighth[k] = make_tex(LIT_FORMAT, use, part(pw, 8), part(ph, 8)))) {
+            bloom_free();
+            return -1;
+        }
+    g.pic_w = pw;
+    g.pic_h = ph;
+    return 0;
+}
+
 void hd2d_gpu_shutdown(void)
 {
     if (g.dev) {
@@ -209,9 +252,11 @@ void hd2d_gpu_shutdown(void)
                                g.t_emit[1]};
         for (size_t k = 0; k < sizeof t / sizeof *t; k++)
             SDL_ReleaseGPUTexture(g.dev, t[k]);
+        bloom_free();
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_emit);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_gauss);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_layers);
+        SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_bright);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_window);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_shot);
         if (g.win)
@@ -295,6 +340,20 @@ static int draw(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe,
     return 0;
 }
 
+/* One H and V blur of t[0], w x h, by way of t[1]. */
+static int blur(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *const t[2], int w, int h)
+{
+    for (int k = 0; k < 2; k++) {
+        gauss_params gp = {.dir = {k ? 0.0f : 1.0f / (float)w, k ? 1.0f / (float)h : 0.0f}};
+        SDL_GPUTextureSamplerBinding src = {t[k], g.linear};
+        SDL_GPUColorTargetInfo ct = {.texture = t[!k], .load_op = SDL_GPU_LOADOP_DONT_CARE,
+                                     .store_op = SDL_GPU_STOREOP_STORE};
+        if (draw(cmd, g.p_gauss, &ct, 1, &src, 1, &gp, sizeof gp))
+            return -1;
+    }
+    return 0;
+}
+
 /* 0: light sources, blurred (twice, H and V) -> the light map in t_emit[0]. */
 static int light_map(SDL_GPUCommandBuffer *cmd, int ui_z)
 {
@@ -304,14 +363,33 @@ static int light_map(SDL_GPUCommandBuffer *cmd, int ui_z)
     emit_params ep = {.threshold = 0.66f, .ui_z = ui_z};
     if (draw(cmd, g.p_emit, &ct, 1, in, 2, &ep, sizeof ep))
         return -1;
-    for (int k = 0; k < 4; k++) {
-        gauss_params gp = {.dir = {k & 1 ? 0.0f : 1.0f / EMIT_W, k & 1 ? 1.0f / EMIT_H : 0.0f}};
-        SDL_GPUTextureSamplerBinding src = {g.t_emit[k & 1], g.linear};
-        ct.texture = g.t_emit[!(k & 1)];
-        if (draw(cmd, g.p_gauss, &ct, 1, &src, 1, &gp, sizeof gp))
-            return -1;
-    }
-    return 0;
+    return blur(cmd, g.t_emit, EMIT_W, EMIT_H) || blur(cmd, g.t_emit, EMIT_W, EMIT_H) ? -1 : 0;
+}
+
+/* The bloom source from the picture (pw x ph), or with pw 0 a copy of a
+   smaller target (threshold < 0), into dst, w x h. */
+static int bright(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *src, SDL_GPUTexture *dst, int w,
+                  int h, int pw, int ph, float threshold)
+{
+    bright_params bp = {.size = {(float)w, (float)h}, .pic = {(float)pw, (float)ph},
+                        .threshold = threshold};
+    SDL_GPUTextureSamplerBinding in[2] = {{src, g.linear}, {g.t_mat, g.nearest}};
+    SDL_GPUColorTargetInfo ct = {.texture = dst, .load_op = SDL_GPU_LOADOP_DONT_CARE,
+                                 .store_op = SDL_GPU_STOREOP_STORE};
+    return draw(cmd, g.p_bright, &ct, 1, in, 2, &bp, sizeof bp);
+}
+
+/* 2: bloom, two levels, as hd2d.c's post. */
+static int bloom(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
+{
+    int qw = part(f->pw, 4), qh = part(f->ph, 4), ew = part(f->pw, 8), eh = part(f->ph, 8);
+    if (bright(cmd, g.t_lit, g.t_quarter[0], qw, qh, f->pw, f->ph, f->bloom_threshold) ||
+        blur(cmd, g.t_quarter, qw, qh))
+        return -1;
+    if (f->bloom_quarter_only)
+        return 0;
+    return bright(cmd, g.t_quarter[0], g.t_eighth[0], ew, eh, 0, 0, -1.0f) ||
+           blur(cmd, g.t_eighth, ew, eh) ? -1 : 0;
 }
 
 /* Record the whole frame, into out. The caller submits cmd whatever this returns. */
@@ -353,20 +431,27 @@ static int record(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL_
     if (draw(cmd, g.p_layers, gbuf, 2, in, 3, &lp, sizeof lp))
         return -1;
 
-    /* 2: upscale, grade, message, at the output size. */
+    if (bloom_resize(f->pw, f->ph) || (f->effects && bloom(cmd, f)))
+        return -1;
+
+    /* 3: upscale, bloom, grade, message, at the output size. */
     float unit = (float)(f->ph / 180 > 2 ? f->ph / 180 : 2);
     present_params pp = {
         .rect = {(float)f->px, (float)f->py, (float)f->pw, (float)f->ph},
         .osd_rect = {f->px + unit * 4, f->py + unit * 4, g.osd_w * unit, g.osd_h * unit},
         .exposure = f->exposure, .saturation = f->saturation, .contrast = f->contrast,
         .vignette = f->vignette, .grain = f->grain, .split = f->split, .time = f->time,
-        .osd_alpha = g.t_osd ? f->osd_alpha : 0.0f, .effects = f->effects, .debug = f->debug};
+        .osd_alpha = g.t_osd ? f->osd_alpha : 0.0f, .effects = f->effects, .debug = f->debug,
+        .bloom = f->bloom};
     SDL_GPUColorTargetInfo ct = {.texture = out, .load_op = SDL_GPU_LOADOP_DONT_CARE,
                                  .store_op = SDL_GPU_STOREOP_STORE};
-    SDL_GPUTextureSamplerBinding pic[4] = {{g.t_lit, g.linear}, {g.t_mat, g.nearest},
+    SDL_GPUTextureSamplerBinding pic[6] = {{g.t_lit, g.linear}, {g.t_mat, g.nearest},
                                            {g.t_color, g.nearest},
-                                           {g.t_osd ? g.t_osd : g.t_mat, g.nearest}};
-    return draw(cmd, pipe, &ct, 1, pic, 4, &pp, sizeof pp);
+                                           {g.t_osd ? g.t_osd : g.t_mat, g.nearest},
+                                           {g.t_quarter[0], g.linear},
+                                           {f->bloom_quarter_only ? g.t_quarter[0]
+                                                                  : g.t_eighth[0], g.linear}};
+    return draw(cmd, pipe, &ct, 1, pic, 6, &pp, sizeof pp);
 }
 
 SDL_GPUDevice *hd2d_gpu_device(void) { return g.dev; }
