@@ -539,7 +539,7 @@ if(SDL3_FOUND)
         runtime/func_table_empty.c)
     target_include_directories(probe_module PRIVATE runtime third_party/snes third_party)
     target_compile_definitions(probe_module PRIVATE CT_TABLES_DEFINE)
-    set_target_properties(probe_module PROPERTIES PREFIX "")
+    set_target_properties(probe_module PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden)
     add_dependencies(probe_module ct_sdl_engine)
     foreach(t present audio)
         add_test(NAME frontend_${t} COMMAND ${Python3_EXECUTABLE}
