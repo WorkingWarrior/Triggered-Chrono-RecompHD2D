@@ -11,14 +11,16 @@
 
 extern "C" {
 #include "glyphs.h"
+#include "device.h"
 #include "png.h"
+#include "render_read.h"
 #include "settings.h"
 }
 
 #include "imgui_internal.h"   /* RegisterUserTexture */
 #include "imgui_impl_opengl3.h"
-#include "imgui_impl_sdl2.h"
-#include "imgui_impl_sdlrenderer2.h"
+#include "imgui_impl_sdl3.h"
+#include "imgui_impl_sdlrenderer3.h"
 
 #ifdef CT_MENU_FONT
 #include "menu_font.h"   /* Roboto Medium (third_party/imgui/fonts), tools/embed_binary.cmake */
@@ -105,14 +107,14 @@ int ui_ensure(void)
     if (!U.font)
         U.font = io.Fonts->AddFontDefaultVector();
     if (U.ren) {
-        ImGui_ImplSDL2_InitForSDLRenderer(U.win, U.ren);
-        ImGui_ImplSDLRenderer2_Init(U.ren);
+        ImGui_ImplSDL3_InitForSDLRenderer(U.win, U.ren);
+        ImGui_ImplSDLRenderer3_Init(U.ren);
     } else {
-        ImGui_ImplSDL2_InitForOpenGL(U.win, SDL_GL_GetCurrentContext());
+        ImGui_ImplSDL3_InitForOpenGL(U.win, SDL_GL_GetCurrentContext());
         ImGui_ImplOpenGL3_Init(U.gles ? "#version 300 es" : "#version 330 core");
     }
     /* Controllers are the menus' own: ImGui's backend opens none. */
-    ImGui_ImplSDL2_SetGamepadMode(ImGui_ImplSDL2_GamepadMode_Manual, NULL, 0);
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, NULL, 0);
     U.ready = 1;
     fprintf(stderr, "ct_sdl: menu: Dear ImGui %s, %s renderer\n", ImGui::GetVersion(),
             U.ren ? "SDL_Renderer" : U.gles ? "OpenGL ES 3" : "OpenGL 3");
@@ -124,10 +126,10 @@ void ui_shutdown(void)
     if (!U.ready)
         return;
     if (U.ren)
-        ImGui_ImplSDLRenderer2_Shutdown();
+        ImGui_ImplSDLRenderer3_Shutdown();
     else
         ImGui_ImplOpenGL3_Shutdown();
-    ImGui_ImplSDL2_Shutdown();
+    ImGui_ImplSDL3_Shutdown();
     for (int k = 0; k < U.n_glyphs; k++)
         if (U.glyphs[k].tex) {
             ImGui::UnregisterUserTexture(U.glyphs[k].tex);
@@ -147,17 +149,17 @@ void ui_shutdown(void)
 void ui_process_event(const SDL_Event *ev)
 {
     if (U.ready)
-        ImGui_ImplSDL2_ProcessEvent(ev);
+        ImGui_ImplSDL3_ProcessEvent(ev);
 }
 
 void ui_frame_begin(int w, int h)
 {
     ui_collect_retired();
     if (U.ren)
-        ImGui_ImplSDLRenderer2_NewFrame();
+        ImGui_ImplSDLRenderer3_NewFrame();
     else
         ImGui_ImplOpenGL3_NewFrame();
-    ImGui_ImplSDL2_NewFrame();
+    ImGui_ImplSDL3_NewFrame();
     ImGuiIO &io = ImGui::GetIO();
     /* The window size in ImGui's units; the backend took it from SDL,
        which the offscreen and dummy drivers may not keep current. */
@@ -171,7 +173,7 @@ void ui_frame_end(void)
 {
     ImGui::Render();
     if (U.ren) {
-        ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), U.ren);
+        ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), U.ren);
     } else {
         typedef void (*bind_fn)(unsigned, unsigned);
         static bind_fn bind = (bind_fn)SDL_GL_GetProcAddress("glBindFramebuffer");
@@ -189,18 +191,15 @@ float ui_menu_scale(void)
     return scales[v >= 0 && v < 3 ? v : 1];
 }
 
-/* The body text size for a display of w x h points (scale by size and,
-   where SDL knows it, by how big the screen physically is). */
+/* The body text size for a display of w x h points: SDL 3 doesn't know
+   how big a screen physically is, so by the kind of device. */
 float ui_body_px(float w, float h)
 {
     float px = h * 0.040f;   /* a handheld's 800-line screen: 32 px */
-    float ddpi = 0, hdpi = 0, vdpi = 0;
-    int idx = U.win ? SDL_GetWindowDisplayIndex(U.win) : -1;
-    if (idx >= 0 && !SDL_GetDisplayDPI(idx, &ddpi, &hdpi, &vdpi) && vdpi > 40.0f) {
-        SDL_DisplayMode dm;
-        if (!SDL_GetCurrentDisplayMode(idx, &dm) && dm.h / vdpi > 6.0f)
-            px = h * 0.032f;   /* a desktop monitor: the menu needn't be as big */
-    }
+#ifndef __ANDROID__
+    if (device_kind() == DEVICE_PC)
+        px = h * 0.032f;   /* a desktop monitor: the menu needn't be as big */
+#endif
     if (w < h * 1.2f)
         px = fminf(px, w * 0.036f);   /* narrow windows */
     px *= ui_menu_scale();
@@ -280,7 +279,7 @@ int ui_shot(const char *path, int w, int h)
         return -1;
     int ok = 0;
     if (U.ren) {
-        ok = !SDL_RenderReadPixels(U.ren, NULL, SDL_PIXELFORMAT_ARGB8888, px, w * 4);
+        ok = !render_read_bgrx(U.ren, px, w, h);
     } else {
         typedef void (*read_fn)(int, int, int, int, unsigned, unsigned, void *);
         typedef void (*pixel_fn)(unsigned, int);

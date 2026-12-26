@@ -692,7 +692,7 @@ void ptr_up(void)
 }
 
 /* Mouse positions are window points; the sheet is in output pixels. */
-void mouse_pos(int mx, int my, float *x, float *y)
+void mouse_pos(float mx, float my, float *x, float *y)
 {
     float sx = 1, sy = 1;
     SDL_Window *w = ui_window();
@@ -745,42 +745,42 @@ int quickmenu_event(const SDL_Event *ev)
     if (!Q.open)
         return 0;
     switch (ev->type) {
-    case SDL_CONTROLLERBUTTONDOWN:
-    case SDL_CONTROLLERBUTTONUP: {
-        int down = ev->type == SDL_CONTROLLERBUTTONDOWN;
-        switch (ev->cbutton.button) {
-        case SDL_CONTROLLER_BUTTON_DPAD_UP: Q.pad.y = down ? -1 : Q.pad.y == -1 ? 0 : Q.pad.y; break;
-        case SDL_CONTROLLER_BUTTON_DPAD_DOWN: Q.pad.y = down ? 1 : Q.pad.y == 1 ? 0 : Q.pad.y; break;
-        case SDL_CONTROLLER_BUTTON_DPAD_LEFT: Q.pad.x = down ? -1 : Q.pad.x == -1 ? 0 : Q.pad.x; break;
-        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: Q.pad.x = down ? 1 : Q.pad.x == 1 ? 0 : Q.pad.x; break;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+        int down = ev->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+        switch (ev->gbutton.button) {
+        case SDL_GAMEPAD_BUTTON_DPAD_UP: Q.pad.y = down ? -1 : Q.pad.y == -1 ? 0 : Q.pad.y; break;
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN: Q.pad.y = down ? 1 : Q.pad.y == 1 ? 0 : Q.pad.y; break;
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT: Q.pad.x = down ? -1 : Q.pad.x == -1 ? 0 : Q.pad.x; break;
+        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: Q.pad.x = down ? 1 : Q.pad.x == 1 ? 0 : Q.pad.x; break;
         default:
             if (!down)
                 break;
-            switch (ev->cbutton.button) {
-            case SDL_CONTROLLER_BUTTON_A: activate(Q.focus); break;
-            case SDL_CONTROLLER_BUTTON_B: back(); break;
-            case SDL_CONTROLLER_BUTTON_START: qm_close_now(); break;
-            case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: page(-1); break;
-            case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: page(1); break;
+            switch (ev->gbutton.button) {
+            case SDL_GAMEPAD_BUTTON_SOUTH: activate(Q.focus); break;
+            case SDL_GAMEPAD_BUTTON_EAST: back(); break;
+            case SDL_GAMEPAD_BUTTON_START: qm_close_now(); break;
+            case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: page(-1); break;
+            case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: page(1); break;
             default: break;
             }
         }
         update_dir();
         return 1;
     }
-    case SDL_CONTROLLERAXISMOTION:
-        if (ev->caxis.axis == SDL_CONTROLLER_AXIS_LEFTX)
-            Q.stick.x = stick_dir(ev->caxis.value, Q.stick.x);
-        else if (ev->caxis.axis == SDL_CONTROLLER_AXIS_LEFTY)
-            Q.stick.y = stick_dir(ev->caxis.value, Q.stick.y);
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        if (ev->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX)
+            Q.stick.x = stick_dir(ev->gaxis.value, Q.stick.x);
+        else if (ev->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY)
+            Q.stick.y = stick_dir(ev->gaxis.value, Q.stick.y);
         else
             return 1;
         update_dir();
         return 1;
-    case SDL_KEYDOWN:
-    case SDL_KEYUP: {
-        int down = ev->type == SDL_KEYDOWN;
-        SDL_Scancode sc = ev->key.keysym.scancode;
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP: {
+        int down = ev->type == SDL_EVENT_KEY_DOWN;
+        SDL_Scancode sc = ev->key.scancode;
         switch (sc) {
         case SDL_SCANCODE_UP: Q.keys.y = down ? -1 : Q.keys.y == -1 ? 0 : Q.keys.y; break;
         case SDL_SCANCODE_DOWN: Q.keys.y = down ? 1 : Q.keys.y == 1 ? 0 : Q.keys.y; break;
@@ -806,7 +806,7 @@ int quickmenu_event(const SDL_Event *ev)
         update_dir();
         return 1;
     }
-    case SDL_MOUSEMOTION:
+    case SDL_EVENT_MOUSE_MOTION:
         if (ev->motion.which == SDL_TOUCH_MOUSEID)
             return 1;   /* a finger's mouse copy: the finger events are used */
         {
@@ -821,8 +821,8 @@ int quickmenu_event(const SDL_Event *ev)
             }
         }
         return 1;
-    case SDL_MOUSEBUTTONDOWN:
-    case SDL_MOUSEBUTTONUP:
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
         if (ev->button.which == SDL_TOUCH_MOUSEID)
             return 1;
         if (ev->button.button != SDL_BUTTON_LEFT)
@@ -830,7 +830,7 @@ int quickmenu_event(const SDL_Event *ev)
         {
             float x, y;
             mouse_pos(ev->button.x, ev->button.y, &x, &y);
-            if (ev->type == SDL_MOUSEBUTTONDOWN)
+            if (ev->type == SDL_EVENT_MOUSE_BUTTON_DOWN)
                 ptr_down(true, 0, x, y);
             else if (Q.p.active && Q.p.mouse) {
                 Q.p.x = x, Q.p.y = y;
@@ -838,21 +838,24 @@ int quickmenu_event(const SDL_Event *ev)
             }
         }
         return 1;
-    case SDL_MOUSEWHEEL:
+    case SDL_EVENT_MOUSE_WHEEL:
         if (ev->wheel.which == SDL_TOUCH_MOUSEID)
             return 1;
         Q.scroll -= ev->wheel.y * Q.L.th;
         relayout();
         return 1;
-    case SDL_FINGERDOWN:
-    case SDL_FINGERMOTION:
-    case SDL_FINGERUP: {
+    case SDL_EVENT_FINGER_DOWN:
+    case SDL_EVENT_FINGER_MOTION:
+    case SDL_EVENT_FINGER_UP:
+    case SDL_EVENT_FINGER_CANCELED: {
         float x = ev->tfinger.x * Q.last_W, y = ev->tfinger.y * Q.last_H;
-        if (ev->type == SDL_FINGERDOWN) {
-            ptr_down(false, ev->tfinger.fingerId, x, y);
-        } else if (Q.p.active && !Q.p.mouse && Q.p.fid == ev->tfinger.fingerId) {
-            if (ev->type == SDL_FINGERMOTION) {
+        if (ev->type == SDL_EVENT_FINGER_DOWN) {
+            ptr_down(false, ev->tfinger.fingerID, x, y);
+        } else if (Q.p.active && !Q.p.mouse && Q.p.fid == ev->tfinger.fingerID) {
+            if (ev->type == SDL_EVENT_FINGER_MOTION) {
                 ptr_move(x, y);
+            } else if (ev->type == SDL_EVENT_FINGER_CANCELED) {
+                Q.p.active = false;   /* the system took it: not a tap */
             } else {
                 Q.p.x = x, Q.p.y = y;
                 ptr_up();
@@ -860,7 +863,6 @@ int quickmenu_event(const SDL_Event *ev)
         }
         return 1;
     }
-    case SDL_WINDOWEVENT:
     default:
         return 0;
     }

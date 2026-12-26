@@ -734,14 +734,14 @@ int menu_event(const SDL_Event *ev)
     if (!M.open)
         return 0;
     switch (ev->type) {
-    case SDL_CONTROLLERBUTTONDOWN:
-    case SDL_CONTROLLERBUTTONUP: {
-        int down = ev->type == SDL_CONTROLLERBUTTONDOWN;
-        switch (ev->cbutton.button) {
-        case SDL_CONTROLLER_BUTTON_DPAD_UP: M.pad.y = down ? -1 : M.pad.y == -1 ? 0 : M.pad.y; break;
-        case SDL_CONTROLLER_BUTTON_DPAD_DOWN: M.pad.y = down ? 1 : M.pad.y == 1 ? 0 : M.pad.y; break;
-        case SDL_CONTROLLER_BUTTON_DPAD_LEFT: M.pad.x = down ? -1 : M.pad.x == -1 ? 0 : M.pad.x; break;
-        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: M.pad.x = down ? 1 : M.pad.x == 1 ? 0 : M.pad.x; break;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+        int down = ev->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+        switch (ev->gbutton.button) {
+        case SDL_GAMEPAD_BUTTON_DPAD_UP: M.pad.y = down ? -1 : M.pad.y == -1 ? 0 : M.pad.y; break;
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN: M.pad.y = down ? 1 : M.pad.y == 1 ? 0 : M.pad.y; break;
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT: M.pad.x = down ? -1 : M.pad.x == -1 ? 0 : M.pad.x; break;
+        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: M.pad.x = down ? 1 : M.pad.x == 1 ? 0 : M.pad.x; break;
         default:
             if (!down)
                 break;
@@ -749,36 +749,36 @@ int menu_event(const SDL_Event *ev)
                 M.capture = -1;
                 break;
             }
-            switch (ev->cbutton.button) {
-            case SDL_CONTROLLER_BUTTON_A: {
+            switch (ev->gbutton.button) {
+            case SDL_GAMEPAD_BUTTON_SOUTH: {
                 int i;
                 const setting *s = selected(&i);
                 activate(s, i);
                 break;
             }
-            case SDL_CONTROLLER_BUTTON_B: back(); break;
-            case SDL_CONTROLLER_BUTTON_START: menu_close(); break;
-            case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: switch_tab(-1); break;
-            case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: switch_tab(1); break;
+            case SDL_GAMEPAD_BUTTON_EAST: back(); break;
+            case SDL_GAMEPAD_BUTTON_START: menu_close(); break;
+            case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: switch_tab(-1); break;
+            case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: switch_tab(1); break;
             default: break;
             }
         }
         update_dir();
         return 1;
     }
-    case SDL_CONTROLLERAXISMOTION:
-        if (ev->caxis.axis == SDL_CONTROLLER_AXIS_LEFTX)
-            M.stick.x = stick_dir(ev->caxis.value, M.stick.x);
-        else if (ev->caxis.axis == SDL_CONTROLLER_AXIS_LEFTY)
-            M.stick.y = stick_dir(ev->caxis.value, M.stick.y);
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        if (ev->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX)
+            M.stick.x = stick_dir(ev->gaxis.value, M.stick.x);
+        else if (ev->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY)
+            M.stick.y = stick_dir(ev->gaxis.value, M.stick.y);
         else
             return 1;
         update_dir();
         return 1;
-    case SDL_KEYDOWN:
-    case SDL_KEYUP: {
-        int down = ev->type == SDL_KEYDOWN;
-        SDL_Scancode sc = ev->key.keysym.scancode;
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP: {
+        int down = ev->type == SDL_EVENT_KEY_DOWN;
+        SDL_Scancode sc = ev->key.scancode;
         if (M.capture >= 0) {
             if (!down || ev->key.repeat)
                 return 1;
@@ -821,20 +821,20 @@ int menu_event(const SDL_Event *ev)
         update_dir();
         return 1;
     }
-    case SDL_MOUSEMOTION:
-    case SDL_MOUSEBUTTONDOWN:
-    case SDL_MOUSEBUTTONUP:
-    case SDL_MOUSEWHEEL:
+    case SDL_EVENT_MOUSE_MOTION:
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+    case SDL_EVENT_MOUSE_WHEEL:
         ui_process_event(ev);
         return 1;
-    case SDL_FINGERDOWN:
-    case SDL_FINGERUP:
-    case SDL_FINGERMOTION:
+    case SDL_EVENT_FINGER_DOWN:
+    case SDL_EVENT_FINGER_UP:
+    case SDL_EVENT_FINGER_MOTION:
+    case SDL_EVENT_FINGER_CANCELED:
         return 1;   /* SDL turns touches into mouse events too: those work the menu */
-    case SDL_WINDOWEVENT:
-        ui_process_event(ev);
-        return 0;
     default:
+        if (ev->type >= SDL_EVENT_WINDOW_FIRST && ev->type <= SDL_EVENT_WINDOW_LAST)
+            ui_process_event(ev);
         return 0;
     }
 }
