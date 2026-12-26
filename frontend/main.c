@@ -29,7 +29,8 @@
  * sound card's clock can't drift apart. An empty queue at a frame is an
  * underrun; each exit prints the count. --log-audio prints the queue
  * level and rate factor every frame; --require-no-underrun exits 1 if any
- * happened. --music-log prints the songs the game asks for (port: audio
+ * happened, and also when nothing was really played: no device, playback
+ * that never started, no samples taken by it, or an SDL audio error. --music-log prints the songs the game asks for (port: audio
  * packs, music.h), with the pack file that replaces each. --hd-font FILE
  * draws the text boxes with that TrueType / OpenType font (port: HD text,
  * hdtext.h; settings.ini hd_font=, a bare name in the fonts/ folder of the
@@ -58,6 +59,10 @@
  *       at the end of frame F, render the HD-2D picture offscreen at
  *       WxH (default 1920x1080) and write it to PATH as PNG; with
  *       --hd2d unset, writes the plain 256x224 frame.
+ *   --shot-window F:PATH
+ *       the window's own pixels as presented for frame F (or F = status: the
+ *       first setup screen), read back from the renderer: for tests of what
+ *       is really drawn.
  *   --module FILE
  *       take the game code from a game module (runtime/module.h): the
  *       engine-only build (ct_sdl_engine) contains none of its own.
@@ -658,6 +663,20 @@ static void take_menu_shot(int w, int h)
     menu_shot_path = NULL;
 }
 
+/* port: --shot-window F:PATH, just before the present. */
+static const char *window_shot_path;
+static long window_shot_frame;   /* -1: the setup screens */
+
+static void take_window_shot(int w, int h)
+{
+    if (!window_shot_path || window_shot_frame != (frontend_ready ? sched_frame_count() : -1))
+        return;
+    int ok = !menu_shot(window_shot_path, w, h);
+    fprintf(stderr, "ct_sdl: window: %s %s (%dx%d)\n", ok ? "wrote" : "cannot write",
+            window_shot_path, w, h);
+    window_shot_path = NULL;
+}
+
 static void present_plain(const uint8_t *bgrx)
 {
     int w, h;
@@ -683,6 +702,7 @@ static void present_plain(const uint8_t *bgrx)
             ui_draw(w, h);
             take_menu_shot(w, h);
         }
+        take_window_shot(w, h);
         SDL_RenderPresent(ren);
         return;
     }
@@ -700,6 +720,7 @@ static void present_plain(const uint8_t *bgrx)
         padtest_draw(w, h);   /* port: the controller test's checklist */
         overlays_present(w, h);   /* port: FPS, clock, battery, play time (overlays.h) */
     }
+    take_window_shot(w, h);
     SDL_RenderPresent(ren);
 }
 
@@ -785,6 +806,7 @@ static void present_hd2d(void)
         padtest_draw(w, h);   /* port: the controller test's checklist */
         overlays_present(w, h);   /* port: FPS, clock, battery, play time (overlays.h) */
     }
+    take_window_shot(w, h);
     SDL_GL_SwapWindow(win);
     if (log_gpu && sched_frame_count() % 60 == 0)
         fprintf(stderr, "ct_sdl: frame %ld hd2d %dx%d %.2f ms\n", sched_frame_count(), w, h,
@@ -2322,6 +2344,26 @@ static void audio_open(void)
                 have.channels, frames, AUDIO_BUFFER);
 }
 
+/* For --require-no-underrun, before the stream closes: was sound really
+   played? What the device took is what was queued, less what was thrown
+   away and what is still waiting. */
+static int audio_check(void)
+{
+    int left = audio ? audio_queued() : 0;
+    int64_t taken = astat.submitted - astat.cleared - (left > 0 ? left : 0);
+    const char *bad = !audio                ? "no audio device"
+                      : !astat.started      ? "playback never started"
+                      : astat.errors        ? "SDL audio errors"
+                      : astat.submitted <= 0 ? "nothing was queued"
+                      : taken <= 0          ? "the device took nothing"
+                      : audio_underruns     ? "underruns"
+                                            : NULL;
+    fprintf(stderr, "ct_sdl: audio check: queued %lld, cleared %lld, waiting %d, played %lld "
+                    "sample frames; %ld SDL errors: %s\n", (long long)astat.submitted,
+            (long long)astat.cleared, left, (long long)taken, astat.errors, bad ? bad : "ok");
+    return bad ? 1 : 0;
+}
+
 /* This frame's DSP output through the resampler into the SDL queue, with
    rate control toward AUDIO_TARGET. */
 static void queue_audio(long f)
@@ -3128,7 +3170,8 @@ static void usage(FILE *out)
             "[--preset off|subtle|hd2d|deck|hd2d3d|deck3d] [--render-scale 50-100|auto]\n         "
             "[--sharpen 0-1|auto] [--ao 0-1|auto]\n         "
             "[--aspect 4:3|pixel|stretch] [--debug-view N] [--fullscreen]\n         "
-            "[--log-gpu] [--shot F:PATH]... [--shot-size WxH] [--module FILE]\n         "
+            "[--log-gpu] [--shot F:PATH]... [--shot-size WxH] [--shot-window F:PATH]\n         "
+            "[--module FILE] "
             "[--rom FILE] [--touch] [--touch-hide SECS] [--touch-test FILE]\n         "
             "[--save FILE] [--no-save] [--dump-sram FILE]\n         "
             "[--poke-sram F:ADDR=VAL]... [--pacing auto|timer|vsync] [--log-pacing]\n         "
@@ -3427,6 +3470,14 @@ int main(int argc, char **argv)
             shots[n_shots].frame = atol(v);
             shots[n_shots].path = colon + 1;
             n_shots++;
+        } else if (!strcmp(argv[k], "--shot-window") && k + 1 < argc) {
+            char *v = argv[++k], *colon = strchr(v, ':');
+            if (!colon) {
+                fprintf(stderr, "ct_sdl: --shot-window FRAME:PATH, or status:PATH\n");
+                return 2;
+            }
+            window_shot_frame = !strncmp(v, "status:", 7) ? -1 : atol(v);
+            window_shot_path = colon + 1;
         } else if (!strcmp(argv[k], "--touch")) {   /* port: touch overlay */
             touch_o.force = 1;
         } else if (!strcmp(argv[k], "--touch-hide") && k + 1 < argc) {
@@ -3795,6 +3846,7 @@ int main(int argc, char **argv)
         SDL_DestroyTexture(tex2);
     menu_shutdown();      /* port: before the renderer or GL context goes */
     osd_sdl_shutdown();   /* port */
+    int audio_bad = require_no_underrun && audio_check();
     if (audio)
         SDL_DestroyAudioStream(audio);   /* and its device */
     if (glctx) {
@@ -3803,7 +3855,7 @@ int main(int argc, char **argv)
         SDL_GL_DestroyContext(glctx);
     }
     SDL_Quit();
-    if (require_no_underrun && audio_underruns)
+    if (audio_bad)
         return 1;
     return require_render && !rendered ? 1 : 0;
 }

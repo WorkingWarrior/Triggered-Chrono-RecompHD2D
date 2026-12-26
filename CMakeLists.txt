@@ -533,6 +533,19 @@ if(SDL3_FOUND)
     target_link_libraries(test_scene3d ct_hd2d)
     target_compile_options(test_scene3d PRIVATE ${CT_WARN})
     add_test(NAME scene3d COMMAND test_scene3d)
+    # The frontend itself on a made-up ROM: what the window shows, and the
+    # sound really played (test_frontend_sdl.py). No game ROM.
+    add_library(probe_module MODULE test/probe_module.c runtime/module_entry.c
+        runtime/func_table_empty.c)
+    target_include_directories(probe_module PRIVATE runtime third_party/snes third_party)
+    target_compile_definitions(probe_module PRIVATE CT_TABLES_DEFINE)
+    set_target_properties(probe_module PROPERTIES PREFIX "")
+    add_dependencies(probe_module ct_sdl_engine)
+    foreach(t present audio)
+        add_test(NAME frontend_${t} COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_SOURCE_DIR}/test/test_frontend_sdl.py ${t} $<TARGET_FILE:ct_sdl_engine>
+            $<TARGET_FILE:probe_module>)
+    endforeach()
 endif()
 
 # No game-specific names, addresses, or words outside game/.

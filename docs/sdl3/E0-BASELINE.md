@@ -47,7 +47,7 @@ link target 'ct_boot_engine'`).
 
 ## Frontend runs without a ROM
 
-`probe/make_probe_rom.py` writes a synthetic ROM with no game data. Loaded with
+`test/make_probe_rom.py` writes a synthetic ROM with no game data. Loaded with
 a module that has no functions, it runs the real frame loop, which the CTest
 suite cannot do without a game ROM. It covers neither game code nor real sound:
 the audio is silent.
@@ -168,7 +168,7 @@ App2: report them and leave them unbound. All other names are unchanged.
 
 ## Reproducing the frontend runs
 
-    python3 docs/sdl3/probe/make_probe_rom.py probe.sfc
+    python3 test/make_probe_rom.py probe.sfc
     gcc -shared -fPIC -DCT_TABLES_DEFINE -Iruntime -Ithird_party/snes -Ithird_party \
         -o stub.so runtime/module_entry.c runtime/func_table_empty.c
     export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
