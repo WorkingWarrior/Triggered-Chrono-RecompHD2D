@@ -439,7 +439,7 @@ enum { P_EMIT, P_LIGHT, P_COC, P_DOFBLUR, P_BRIGHT, P_GAUSS, P_FINAL, P_COUNT,
        /* the world map's surfaces and shadow map (WORLD_MAP) */
        P3_WSCENE, P3_WSHADOW,
        /* port: asset packs' models (MODEL) */
-       P3_MSCENE, P3_MSHADOW, P_ALL };
+       P3_MSCENE, P3_MSHADOW, P_TOTAL };   /* not P_ALL: a macro in Android's wait.h */
 
 typedef struct {
     GLuint tex, fbo;
@@ -449,7 +449,7 @@ typedef struct {
 static struct {
     int gles, ready;
     GLenum float_fmt, float_type;   /* RGBA16F if renderable, else RGBA8 */
-    GLuint prog[P_ALL];
+    GLuint prog[P_TOTAL];
     GLuint vao;
     GLuint t_color, t_layer;        /* uploads, source size */
     GLuint t_behind, t_blayer;      /* the behind G-buffer, source size */
@@ -1118,7 +1118,7 @@ void hd2d_shutdown(void)
     if (g.t_text)   /* port: HD text */
         p_glDeleteTextures(1, &g.t_text);
     p_glDeleteFramebuffers(1, &g.fbo_light);
-    for (int k = 0; k < P_ALL; k++)
+    for (int k = 0; k < P_TOTAL; k++)
         p_glDeleteProgram(g.prog[k]);
     p_glDeleteVertexArrays(1, &g.vao);
     s3d_shutdown();

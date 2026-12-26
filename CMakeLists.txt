@@ -331,13 +331,21 @@ function(ct_engine_exe name)
     set_target_properties(${name} PROPERTIES ENABLE_EXPORTS ON
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 endfunction()
+# The game the engine-only frontend starts by default: the first under game/.
+if(NOT CT_GAME_ID)
+    file(GLOB ct_game_tomls ${CMAKE_SOURCE_DIR}/game/*/game.toml)
+    list(GET ct_game_tomls 0 ct_first_toml)
+    get_filename_component(ct_first_game ${ct_first_toml} DIRECTORY)
+    get_filename_component(ct_first_game ${ct_first_game} NAME)
+    set(CT_GAME_ID ${ct_first_game} CACHE STRING "Default game for ct_sdl_engine (--game)")
+endif()
 if(CT_ANDROID)
     # port: the engine-only SDL frontend as libmain.so, which SDLActivity
     # loads (it calls SDL_main: SDL_main.h, in main.c, renames main). No first run (no
     # Python or compiler on a phone): the app passes --rom and --module
     # (android/, ImportActivity). Every engine object is linked in and
     # exported, as for ct_sdl_engine, for the module to bind to.
-    add_library(main SHARED ${CMAKE_SOURCE_DIR}/frontend/main.c
+    add_library(main SHARED ${CMAKE_SOURCE_DIR}/frontend/main.c ${CMAKE_SOURCE_DIR}/frontend/saves.c
         ${CMAKE_SOURCE_DIR}/frontend/qol.c   # port: quality of life (qol.h)
         ${CMAKE_SOURCE_DIR}/frontend/padtest.c   # port: the controller test (padtest.h)
         ${CMAKE_SOURCE_DIR}/frontend/pack_scene.c)   # port: asset packs in the scene
@@ -345,6 +353,7 @@ if(CT_ANDROID)
     target_link_libraries(main ct_tables_empty
         "$<LINK_LIBRARY:WHOLE_ARCHIVE,ct_sched,ct_interp,ct_runtime>" ct_input ct_hd2d
         ct_packs ct_hdtext ct_menu SDL3::SDL3 android log)
+    target_compile_definitions(main PRIVATE CT_GAME_ID="${CT_GAME_ID}")
     target_compile_options(main PRIVATE ${CT_WARN})
     return()   # no tests, games or install() rules on Android
 endif()
@@ -357,14 +366,6 @@ if(SDL3_FOUND)
     # (<prefix>/share/ct-recomp); the launcher also passes --data-dir.
     set(CT_ENGINE_DATA_DIR ${CMAKE_SOURCE_DIR} CACHE PATH
         "Where ct_sdl_engine finds game/ and tools/ by default (--data-dir)")
-    # The game it builds by default: the first game/<id> with a game.toml.
-    if(NOT CT_GAME_ID)
-        file(GLOB ct_game_tomls ${CMAKE_SOURCE_DIR}/game/*/game.toml)
-        list(GET ct_game_tomls 0 ct_first_toml)
-        get_filename_component(ct_first_game ${ct_first_toml} DIRECTORY)
-        get_filename_component(ct_first_game ${ct_first_game} NAME)
-        set(CT_GAME_ID ${ct_first_game} CACHE STRING "Default game for ct_sdl_engine (--game)")
-    endif()
     ct_engine_exe(ct_sdl_engine ${CMAKE_SOURCE_DIR}/frontend/main.c
         ${CMAKE_SOURCE_DIR}/frontend/firstrun.c ${CMAKE_SOURCE_DIR}/frontend/saves.c
         ${CMAKE_SOURCE_DIR}/frontend/qol.c   # port: quality of life (qol.h)
