@@ -10,7 +10,7 @@ hardware or with the game's ROM.
 | Check | Result |
 |---|---|
 | CTest without a ROM | 45 tests: 43 from before the migration, 2 new; all pass, `install_layout` checked 10 files |
-| CTest without SDL (`CMAKE_DISABLE_FIND_PACKAGE_SDL3=ON`, `CT_SDL3_SYSTEM_LIB=OFF`) | 32 pass |
+| CTest without SDL (`CMAKE_DISABLE_FIND_PACKAGE_SDL3=ON`, `CT_SDL3_SYSTEM_LIB=OFF`) | 32 tests: 31 pass, `install_layout` has nothing to check (it counted as a pass then; now it is skipped) |
 | Frame and WRAM hashes, synthetic ROM, 600 frames | identical to the SDL 2 build |
 | HD-2D `--shot` at 1920x1080, OpenGL 3.3 and ES 3.0 | identical files to the SDL 2 build |
 | Window read back (`frontend_present`) | plain, CRT on / off, split, setup screen as expected; fails when the texture is blended |
@@ -35,21 +35,7 @@ Notes:
 - `--require-no-underrun` used to pass without any sound. It now needs an
   opened device, started playback, samples taken by it and no SDL audio error.
 
-## To check on real hardware
+## Next
 
-    cmake -S . -B build && cmake --build build -j
-    ctest --test-dir build -LE rom --output-on-failure
-    CT_ROM=/path/to/rom cmake -S . -B build-rom && cmake --build build-rom -j
-    ctest --test-dir build-rom --output-on-failure
-    build-rom/ct_sdl --frames 3606 --require-no-underrun --log-audio --log-pacing \
-        --no-save 2>audio.log                       # real PipeWire, 60 s
-    python3 docs/sdl3/probe/audio_stats.py audio.log
-
-Then a 30-minute run (`--frames 108178`), classical and HD-2D on Wayland and
-X11, a non-100% display scale, three controllers with hotplug, rumble and gyro,
-the back buttons, suspend / focus loss, and dropping a ROM on the setup screen.
-
-## Not done yet (E6)
-
-CI, AppImage, Flatpak, Android (its Gradle side still fetches SDL 2) and the
-user documentation still name SDL 2.
+Hardware checks: [CACHYOS.md](CACHYOS.md). Packaging, CI and Android:
+[E6-STATUS.md](E6-STATUS.md).

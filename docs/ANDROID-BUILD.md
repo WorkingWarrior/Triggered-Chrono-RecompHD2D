@@ -205,30 +205,15 @@ game code and no ROM data. That's the same guarantee as the desktop packages
 
 ## Status
 
-**Checked here (Linux host, no Android SDK):**
-- Both XML files parse (Python `xml.dom.minidom`).
-- The Gradle and Java files have balanced brackets. Their APIs were checked
-  by reading them only: there's no JDK or Gradle on this machine, so nothing
-  was compiled.
-- A host configure with `-DCT_ANDROID=ON` succeeds, using the host
-  compiler with no NDK and with `CT_ROM` unset. Its cache has no Python3
-  entry, so Python was never looked up.
-  - It builds SDL 3 from the 3.4.22 source.
-  - It creates the `main` and `SDL3-shared` targets, with no `ct_boot_engine`, no
-    test targets and no game targets. `CT_ENGINE_ONLY` ends up ON.
-  - `ct_hd2d`, `ct_input` and `main.c` compile, and the CMake script embeds
-    the shaders.
-  - Linking `libmain.so` was not tried, because it needs Android's
-    `android` and `log` libraries.
+**Checked (Linux host, SDK platform 35, NDK 27.2.12479018, Gradle 8.14):**
+- `gradle assembleDebug` compiles and links everything and packs an arm64 APK with
+  `libmain.so`, `libSDL3.so` and SDL's Java classes. `libmain.so` exports `SDL_main` and
+  holds no generated functions.
 
 **Not tested:**
-- Any Gradle build, the APK, and behaviour on a device: SAF import, the
-  read-only module, SDLActivity starting `libmain.so`, touch on real hardware,
+- Behaviour on a device: SAF import, the read-only module, SDLActivity starting `libmain.so`, touch on real hardware,
   the DPI values Android reports, and GLES 3.0 for the HD-2D drawer.
-- **Known blocker, outside this skeleton:**
-  - `runtime/sched.c` uses `getcontext`/`makecontext`/`swapcontext`, which
-    Bionic doesn't provide. `libmain.so` won't link for Android until the
-    runtime port (`docs/ANDROID.md`) replaces them.
+- **Known open points, outside this skeleton:**
   - The module has to be built for arm64.
   - `runtime/module.c` loads it with `dlopen(..., RTLD_LOCAL)`. On Android, a
     library opened with `dlopen` probably can't see `libmain.so`'s symbols

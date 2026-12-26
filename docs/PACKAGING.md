@@ -167,8 +167,8 @@ io.github.dittobyte.CtRecomp`, or `--filesystem=<dir>:ro` on a single `flatpak r
 
 ### Test results
 
-These are from the SDL 2 build. The SDL 3 manifest has not been built with
-flatpak-builder yet ([sdl3/E6-STATUS.md](sdl3/E6-STATUS.md)).
+These are from the SDL 2 build; for SDL 3 see
+[sdl3/E6-STATUS.md](sdl3/E6-STATUS.md).
 
 Tested on 2026-11-13 on Bazzite (Fedora 45 base, kernel 7.3.3), Ryzen Z1 Extreme, with
 the Platform and Sdk 25.08 and the `org.flatpak.Builder` app. This was a user install
