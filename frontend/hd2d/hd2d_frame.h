@@ -52,7 +52,12 @@ typedef struct {
     float eye[3];
     float light[3], key[3], ambient[3], around[3], fog[4], depth[4], misc[3];   /* hd2d.c's s3d_look */
     float dof_tilt, dof_depth;        /* in place of the frame's */
-    /* Ambient occlusion: its size (picture size / ao_div, 0: off), strength
+    /* The size to draw the scene at: the picture's, or less (then EASU brings
+       it up). Sharpening: mode (0: none, 1: CAS, 2: RCAS), CAS peak or RCAS
+       strength. */
+    int render_w, render_h;
+    float sharp[2];
+    /* Ambient occlusion: its size (render size / ao_div, 0: off), strength
        now (0 while menus ease it off), and ssao.frag's numbers. */
     int ao_div;
     float ao, ao_radius;

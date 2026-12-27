@@ -31,13 +31,18 @@ layout(location = 1) out vec4 oFg;   // premultiplied rgb, a = coverage
 // The planes as a bilinear read of picture-size targets holding them.
 void planesLinear(vec2 uv, out vec4 scene, out vec4 back)
 {
+    vec4 m;
+    if (upscaled(uTilt.xyz)) {   // (at the picture's size, so the sampler does it)
+        planes(uv, vec2(1.0), uTilt.xyz, scene, back, m);
+        return;
+    }
     vec2 x = uv * uPic - 0.5;
     vec2 i0 = floor(x);
     vec2 f = x - i0;
     vec2 lo = (clamp(i0, vec2(0.0), uPic - 1.0) + 0.5) / uPic;
     vec2 hi = (clamp(i0 + 1.0, vec2(0.0), uPic - 1.0) + 0.5) / uPic;
     vec2 scale = uPic / vec2(textureSize(uLit, 0));
-    vec4 s00, s10, s01, s11, b00, b10, b01, b11, m;
+    vec4 s00, s10, s01, s11, b00, b10, b01, b11;
     planes(lo, scale, uTilt.xyz, s00, b00, m);
     planes(vec2(hi.x, lo.y), scale, uTilt.xyz, s10, b10, m);
     planes(vec2(lo.x, hi.y), scale, uTilt.xyz, s01, b01, m);
@@ -51,7 +56,7 @@ void main()
     vec2 uv = gl_FragCoord.xy / uSize;
     vec4 s, b;
     planesLinear(uv, s, b);
-    vec4 m = texture(uMat, uv);
+    vec4 m = matAt(uv, uTilt.xyz);
     b.rgb *= aoDim(uv, s.a, m.a, uTilt.w);   // (3D: one plane, no foreground)
     float coc = cocAt(uv.y, texture(uLitBack, uv).a, uFocus, uDof.xyz);
     // Actors stay mostly readable wherever they stand.

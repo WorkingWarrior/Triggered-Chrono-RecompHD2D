@@ -33,12 +33,15 @@ layout(std140, set = 3, binding = 0) uniform Params {
     vec4 uFocus;      // dof.glsl
     vec4 uDof3;
     vec4 uTilt;       // planes.glsl; w: ambient occlusion (0: off)
+    vec4 uSharp;      // sharpen.glsl: mode, amount
 };
 
 layout(location = 0) out vec4 oColor;
 
 #include "planes.glsl"
 #include "ao.glsl"
+#include "../../../third_party/fidelityfx/ffx_fsr1_cas.glsl"
+#include "sharpen.glsl"
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 
@@ -105,6 +108,8 @@ vec3 shade(vec2 fc)
     }
     vec4 scene, back, mat;
     planes(uv, uRect.zw / vec2(textureSize(uLit, 0)), uTilt.xyz, scene, back, mat);
+    if (uSharp.x > 0.5)   // (3D: one plane)
+        scene.rgb = back.rgb = sharpened(scene.rgb, uv, mat.r, uSharp.xy, upscaled(uTilt.xyz));
     float dim = aoDim(uv, scene.a, mat.a, uTilt.w);
     scene.rgb *= dim;
     back.rgb *= dim;

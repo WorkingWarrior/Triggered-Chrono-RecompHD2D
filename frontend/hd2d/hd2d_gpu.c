@@ -8,7 +8,9 @@
  *
  * The 3D diorama so far: a field map's floors, walls and roofs and the
  * sprites on it, with the camera, a depth buffer, the key light's shadows
- * and ambient occlusion, and the UI over them (draw_scene), in the hd2d3d look. A view it can't draw whole yet stays 2D (scene3d_ready). */
+ * and ambient occlusion, the render scale (FSR 1), and the UI over them
+ * (draw_scene), in the hd2d3d look. A view it can't draw whole yet stays 2D
+ * (scene3d_ready). */
 #include "hd2d_gpu.h"
 
 #include <stddef.h>
@@ -40,6 +42,8 @@ typedef struct {
 #define UPLOAD_BYTES (BOX_AT + LAYER_BYTES)
 #define LIT_FORMAT SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
 #define MAT_FORMAT SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM
+/* The upscaled 3D picture: encoded color (easu3d.frag), a = UI. */
+#define UP_FORMAT  SDL_GPU_TEXTUREFORMAT_R10G10B10A2_UNORM
 #define AO_FORMAT  SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT
 #define SHOT_FORMAT SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM
 
@@ -70,8 +74,12 @@ typedef struct {
 
 typedef struct {
     float pic[2];
-    Sint32 ui_z, pad;
+    Sint32 ui_z, encode;
 } ui3d_params;
+
+typedef struct {
+    float con0[4], pic[2], ao, pad;
+} easu_params;
 
 typedef struct {
     float proj[4], size[2], focus, pad;
@@ -108,7 +116,7 @@ typedef struct {
     float grain, split, time, osd_alpha;
     Sint32 effects, debug;
     float bloom, side_dim;
-    float focus[4], dof[4], tilt[4];
+    float focus[4], dof[4], tilt[4], sharp[4];
 } present_params;
 
 static struct {
@@ -120,12 +128,16 @@ static struct {
     /* The 3D diorama; p_ui3d NULL: it can't be made, the 2D view stands in. */
     SDL_GPUGraphicsPipeline *p_shadow3d, *p_scene3d, *p_ui3d;
     SDL_GPUGraphicsPipeline *p_aoprep, *p_ssao, *p_aoblur;
+    SDL_GPUGraphicsPipeline *p_easu, *p_ui3d_up;   /* below a render scale of 1 */
     SDL_GPUTexture *t_shadow;   /* S3D_SHADOW_SIZE a side, depth */
     SDL_GPUSampler *compare;    /* its lookup */
     SDL_GPUTextureFormat depth_format;
     SDL_GPUTexture *t_vram, *t_cgram, *t_box;
-    SDL_GPUTexture *t3_lit, *t3_mat, *t3_depth;   /* pic3_w x pic3_h */
-    int pic3_w, pic3_h;
+    SDL_GPUTexture *t3_lit, *t3_mat, *t3_depth;   /* r3_w x r3_h */
+    int r3_w, r3_h;
+    SDL_GPUTexture *t_up;   /* up_w x up_h, the picture's: EASU's; NULL: rendered at that size */
+    int up_w, up_h;
+    int said_pct;           /* the render scale last logged */
     SDL_GPUTexture *t_ao[3];   /* the occlusion, its blur's scratch, aoprep.frag's; NULL: off */
     int ao_w, ao_h;
     gpu_mesh map, sprites;
@@ -271,7 +283,7 @@ static int scene3d_make(void)
     if (!(g.t_shadow = make_tex(g.depth_format, DEPTH_USAGE, S3D_SHADOW_SIZE, S3D_SHADOW_SIZE)) ||
         !(g.compare = make_sampler(SDL_GPU_FILTER_LINEAR, 1)))
         return -1;
-    SDL_GPUShader *sh[8] = {
+    SDL_GPUShader *sh[9] = {
         make_shader(spv_scene3d_vert, sizeof spv_scene3d_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 1),
         make_shader(spv_scene3d_frag, sizeof spv_scene3d_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 4, 1),
         make_shader(spv_fullscreen_vert, sizeof spv_fullscreen_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0,
@@ -281,9 +293,10 @@ static int scene3d_make(void)
                     0),
         make_shader(spv_aoprep_frag, sizeof spv_aoprep_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1),
         make_shader(spv_ssao_frag, sizeof spv_ssao_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1),
-        make_shader(spv_aoblur_frag, sizeof spv_aoblur_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1)};
+        make_shader(spv_aoblur_frag, sizeof spv_aoblur_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1),
+        make_shader(spv_easu3d_frag, sizeof spv_easu3d_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1)};
     int have = 1;
-    for (int k = 0; k < 8; k++)
+    for (int k = 0; k < 9; k++)
         have &= sh[k] != NULL;
     if (have) {
         const SDL_GPUTextureFormat fmt[2] = {LIT_FORMAT, MAT_FORMAT};
@@ -317,13 +330,15 @@ static int scene3d_make(void)
         ci.target_info = (SDL_GPUGraphicsPipelineTargetInfo){
             .depth_stencil_format = g.depth_format, .has_depth_stencil_target = true};
         g.p_shadow3d = SDL_CreateGPUGraphicsPipeline(g.dev, &ci);
-        const SDL_GPUTextureFormat ao = AO_FORMAT;
+        const SDL_GPUTextureFormat ao = AO_FORMAT, up = UP_FORMAT;
         g.p_aoprep = g.p_scene3d && g.p_shadow3d ? make_pipeline(sh[2], sh[5], &ao, 1) : NULL;
         g.p_ssao = g.p_aoprep ? make_pipeline(sh[2], sh[6], &ao, 1) : NULL;
         g.p_aoblur = g.p_ssao ? make_pipeline(sh[2], sh[7], &ao, 1) : NULL;
-        g.p_ui3d = g.p_aoblur ? make_pipeline(sh[2], sh[3], fmt, 2) : NULL;
+        g.p_easu = g.p_aoblur ? make_pipeline(sh[2], sh[8], &up, 1) : NULL;
+        g.p_ui3d_up = g.p_easu ? make_pipeline(sh[2], sh[3], &up, 1) : NULL;
+        g.p_ui3d = g.p_ui3d_up ? make_pipeline(sh[2], sh[3], fmt, 2) : NULL;
     }
-    release_shaders(sh, 8);
+    release_shaders(sh, 9);
     return g.p_ui3d ? 0 : -1;
 }
 
@@ -413,35 +428,39 @@ static void mesh_free(gpu_mesh *b)
 
 static void scene3d_targets_free(void)
 {
-    SDL_GPUTexture *t[] = {g.t3_lit, g.t3_mat, g.t3_depth, g.t_ao[0], g.t_ao[1], g.t_ao[2]};
+    SDL_GPUTexture *t[] = {g.t3_lit, g.t3_mat, g.t3_depth, g.t_up, g.t_ao[0], g.t_ao[1], g.t_ao[2]};
     for (size_t k = 0; k < sizeof t / sizeof *t; k++)
         if (t[k])
             SDL_ReleaseGPUTexture(g.dev, t[k]);
-    g.t3_lit = g.t3_mat = g.t3_depth = NULL;
+    g.t3_lit = g.t3_mat = g.t3_depth = g.t_up = NULL;
     memset(g.t_ao, 0, sizeof g.t_ao);
-    g.pic3_w = g.pic3_h = g.ao_w = g.ao_h = 0;
+    g.r3_w = g.r3_h = g.up_w = g.up_h = g.ao_w = g.ao_h = 0;
 }
 
-/* The 3D view's targets, made when it first draws; the ambient occlusion's
-   aw x ah (0: none). */
-static int scene3d_resize(int pw, int ph, int aw, int ah)
+/* The 3D view's targets, made when it first draws: rw x rh, the upscaled
+   picture's uw x uh and the ambient occlusion's aw x ah (0: none). */
+static int scene3d_resize(int rw, int rh, int uw, int uh, int aw, int ah)
 {
-    if (pw == g.pic3_w && ph == g.pic3_h && aw == g.ao_w && ah == g.ao_h)
+    if (rw == g.r3_w && rh == g.r3_h && uw == g.up_w && uh == g.up_h && aw == g.ao_w &&
+        ah == g.ao_h)
         return 0;
     scene3d_targets_free();
     const SDL_GPUTextureUsageFlags use =
         SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
-    int ok = (g.t3_lit = make_tex(LIT_FORMAT, use, pw, ph)) &&
-             (g.t3_mat = make_tex(MAT_FORMAT, use, pw, ph)) &&
-             (g.t3_depth = make_tex(g.depth_format, DEPTH_USAGE, pw, ph));
+    int ok = (g.t3_lit = make_tex(LIT_FORMAT, use, rw, rh)) &&
+             (g.t3_mat = make_tex(MAT_FORMAT, use, rw, rh)) &&
+             (g.t3_depth = make_tex(g.depth_format, DEPTH_USAGE, rw, rh)) &&
+             (!uw || (g.t_up = make_tex(UP_FORMAT, use, uw, uh)));
     for (int k = 0; ok && aw > 0 && k < 3; k++)
         ok = (g.t_ao[k] = make_tex(AO_FORMAT, use, aw, ah)) != NULL;
     if (!ok) {
         scene3d_targets_free();
         return -1;
     }
-    g.pic3_w = pw;
-    g.pic3_h = ph;
+    g.r3_w = rw;
+    g.r3_h = rh;
+    g.up_w = uw;
+    g.up_h = uh;
     g.ao_w = aw;
     g.ao_h = ah;
     return 0;
@@ -496,6 +515,8 @@ void hd2d_gpu_shutdown(void)
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_aoprep);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_ssao);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_aoblur);
+        SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_easu);
+        SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_ui3d_up);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_shadow3d);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_scene3d);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_ui3d);
@@ -616,11 +637,12 @@ static int light_map(SDL_GPUCommandBuffer *cmd, int ui_z)
 }
 
 /* The shaders' uTilt (planes.glsl). */
-/* planes.glsl's, and in w the ambient occlusion's strength (ao.glsl). */
+/* planes.glsl's, and in w the ambient occlusion's strength (ao.glsl; EASU
+   applied it below a render scale of 1). */
 static void tilt_params(const hd2d_frame *f, float tilt[4])
 {
     tilt[0] = 0.5f, tilt[1] = f->focus_y, tilt[2] = f->tilt;
-    tilt[3] = g.in3d && g.t_ao[0] ? g.scene.ao : 0.0f;
+    tilt[3] = g.in3d && g.t_ao[0] && !g.t_up ? g.scene.ao : 0.0f;
 }
 
 /* What ao.glsl reads: any texture where its strength is 0. */
@@ -743,8 +765,10 @@ static int scene3d_ready(const hd2d_source *s, const hd2d_frame *f)
         scene3d_say(1, "no memory for the sprites: 2D view");
         return 0;
     }
-    const int div = g.scene.ao_div;
-    if (scene3d_resize(f->pw, f->ph, div ? part(f->pw, div) : 0, div ? part(f->ph, div) : 0)) {
+    const int rw = g.scene.render_w, rh = g.scene.render_h, div = g.scene.ao_div;
+    const int up = rw != f->pw || rh != f->ph;
+    if (scene3d_resize(rw, rh, up ? f->pw : 0, up ? f->ph : 0, div ? part(rw, div) : 0,
+                       div ? part(rh, div) : 0)) {
         scene3d_say(3, "no memory for its targets: 2D view");
         return 0;
     }
@@ -752,6 +776,13 @@ static int scene3d_ready(const hd2d_source *s, const hd2d_frame *f)
         scene3d_say(4, "3D: drawing the map and its sprites");
     else
         scene3d_say(2, "3D: drawing the map, no sprite on screen");
+    /* Its size, when the render scale changes (not with the window's). */
+    const int pct = (rw * 100 + f->pw / 2) / f->pw;
+    if (pct != g.said_pct) {
+        g.said_pct = pct;
+        fprintf(stderr, "hd2d_gpu: hd2d3d: render scale %d%%: %dx%d, picture %dx%d%s\n", pct, rw,
+                rh, f->pw, f->ph, up ? ", FSR 1" : "");
+    }
     return 1;
 }
 
@@ -762,7 +793,7 @@ static void frame_begin(const hd2d_source *s, int w, int h, int offscreen, hd2d_
         f->tilt = 0.0f;   /* nothing to reveal */
     g.in3d = scene3d_ready(s, f);
     if (g.in3d) {
-        f->tilt = -1.0f;   /* planes.glsl: one plane */
+        f->tilt = g.t_up ? -2.0f : -1.0f;   /* planes.glsl: one plane */
         f->dof_tilt = g.scene.dof_tilt;
         f->dof_depth = g.scene.dof_depth;
     }
@@ -908,6 +939,22 @@ static int ambient_occlusion(SDL_GPUCommandBuffer *cmd, const hd2d_scene *s)
     return 0;
 }
 
+/* Below a render scale of 1: the 3D view, with its ambient occlusion, up to
+   the picture's size into t_up (FSR 1's EASU; con0 is FsrEasuCon's). The
+   present pass sharpens it (RCAS). */
+static int upscale(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
+{
+    const float sx = (float)g.r3_w / (float)f->pw, sy = (float)g.r3_h / (float)f->ph;
+    const easu_params ep = {.con0 = {sx, sy, 0.5f * sx - 0.5f, 0.5f * sy - 0.5f},
+                            .pic = {(float)f->pw, (float)f->ph},
+                            .ao = g.t_ao[0] ? g.scene.ao : 0.0f};
+    const SDL_GPUTextureSamplerBinding in[3] = {{g.t3_lit, g.nearest}, {g.t3_mat, g.nearest},
+                                                {ao_tex(), g.nearest}};
+    const SDL_GPUColorTargetInfo ct = {.texture = g.t_up, .load_op = SDL_GPU_LOADOP_DONT_CARE,
+                                       .store_op = SDL_GPU_STOREOP_STORE, .cycle = true};
+    return draw(cmd, g.p_easu, &ct, 1, in, 3, &ep, sizeof ep);
+}
+
 /* 1, for a 3D view: the shadow map, then the map's surfaces and the sprites
    with the camera and a depth buffer into t3_lit and t3_mat, then the UI flat
    over them (hd2d.c's s3d_render). */
@@ -957,14 +1004,21 @@ static int draw_scene(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
     if (s->ao > 0.0f && ambient_occlusion(cmd, s))
         return -1;
 
+    if (g.t_up && upscale(cmd, f))
+        return -1;
+
+    /* The UI, at the picture's size whatever the render scale. */
     for (int k = 0; k < 2; k++) {
         ct[k].load_op = SDL_GPU_LOADOP_LOAD;
         ct[k].cycle = false;
     }
-    const ui3d_params up = {.pic = {(float)f->pw, (float)f->ph}, .ui_z = f->ui_z};
+    if (g.t_up)
+        ct[0].texture = g.t_up;
+    const ui3d_params up = {.pic = {(float)f->pw, (float)f->ph}, .ui_z = f->ui_z,
+                            .encode = g.t_up != NULL};
     const SDL_GPUTextureSamplerBinding ui[3] = {{g.t_color, g.nearest}, {g.t_layer, g.nearest},
                                                 {g.t_box, g.nearest}};
-    return draw(cmd, g.p_ui3d, ct, 2, ui, 3, &up, sizeof up);
+    return draw(cmd, g.t_up ? g.p_ui3d_up : g.p_ui3d, ct, g.t_up ? 1 : 2, ui, 3, &up, sizeof up);
 }
 
 /* 1: classify and light, at the console's size (hd2d.c's light_pass). */
@@ -1043,7 +1097,7 @@ static int record(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL_
     /* 1: the picture, flat or in 3D; the passes below read either. */
     if (g.in3d ? draw_scene(cmd, f) : light_layers(cmd, f))
         return -1;
-    g.p.lit = g.in3d ? g.t3_lit : g.t_lit;
+    g.p.lit = !g.in3d ? g.t_lit : g.t_up ? g.t_up : g.t3_lit;
     g.p.mat = g.in3d ? g.t3_mat : g.t_mat;
     g.p.back = g.in3d ? g.t3_lit : g.t_back;
 
@@ -1062,6 +1116,8 @@ static int record(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL_
         .bloom = f->bloom, .side_dim = f->side_dim};
     focus_params(f, pp.focus, pp.dof);
     tilt_params(f, pp.tilt);
+    if (g.in3d)
+        memcpy(pp.sharp, g.scene.sharp, sizeof g.scene.sharp);
     SDL_GPUColorTargetInfo ct = {.texture = out, .load_op = SDL_GPU_LOADOP_DONT_CARE,
                                  .store_op = SDL_GPU_STOREOP_STORE};
     SDL_GPUTextureSamplerBinding pic[11] = {{g.p.lit, g.linear}, {g.p.mat, g.nearest},

@@ -80,10 +80,16 @@ also after a fallback because no Vulkan device could be opened.
 - **Works in part, `hd2d3d`:** a field map's floors, walls and roofs as 3D geometry and
   its sprites standing on them, with the camera (tilt and zoom, `CT_HD2D_3D`), a depth
   buffer, the key light's shadows, the ambient occlusion (`--ao` and its size), haze, the
-  point lights, the depth of field and the rest of the picture's passes, and the UI flat on
-  top. No sharpening, render scale or crossfade yet. The 2D view is drawn where the OpenGL diorama draws it too
+  point lights, the render scale and the sharpening (FSR 1 below 100%, CAS at 100%), the
+  depth of field and the rest of the picture's passes, and the UI flat on top, at full size.
+  No crossfade yet. The 2D view is drawn where the OpenGL diorama draws it too
   ([below](#the-3d-diorama-hd2d3d)), and on the world map. The log says which it is
   (`hd2d_gpu: hd2d3d: ...`).
+  Ambient occlusion on a Radeon RX 9070 (commit `3ef9c91`, Leene Square, measured by the
+  user): a median render time of 1.47 ms without it, 1.67 ms at half size, 1.59 ms at a
+  quarter; no flicker along walls seen in two samples of walking; strength and size
+  changes from F10 show at once. There `--ao 0` differed from the build before the
+  occlusion by at most 5/255 per channel.
 - **Not ported:** `deck3d` (draws as the 2D look), asset packs' art, HD text, the touch
   overlay, `--log-gpu`.
 

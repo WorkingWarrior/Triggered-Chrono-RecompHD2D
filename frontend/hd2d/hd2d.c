@@ -1227,6 +1227,33 @@ static void gauss(const target *src, target *tmp, target *dst)
     draw_to(dst->fbo, dst->w, dst->h);
 }
 
+/* The size the 3D view is drawn at in a pw x ph picture. */
+static void s3d_render_size(const settings *s, int pw, int ph, int *rw, int *rh)
+{
+    float rs = user_render_scale > 0.0f ? user_render_scale : s->render_scale;
+    *rw = pw;
+    *rh = ph;
+    if (rs > 0.0f && rs < 0.995f) {
+        *rw = (int)lroundf(pw * rs);
+        *rh = (int)lroundf(ph * rs);
+        *rw = *rw < 8 ? 8 : *rw;
+        *rh = *rh < 8 ? 8 : *rh;
+    }
+}
+
+/* Its sharpening (scene3d_pic.frag's uSharp): RCAS after EASU (scaled), CAS at
+   the native render scale; neither in the debug views. */
+static void s3d_sharpening(const settings *s, int scaled, float out[2])
+{
+    float sh = user_sharpen >= 0.0f ? user_sharpen : scaled ? 0.5f : 0.0f;
+    out[0] = out[1] = 0.0f;
+    if (debug_view || sh <= 0.0f || !s->effects)
+        return;
+    out[0] = scaled ? 2.0f : 1.0f;
+    /* FsrRcasCon's exp2(-stops), or CasSetup's peak */
+    out[1] = scaled ? sh : -1.0f / (8.0f + (5.0f - 8.0f) * sh);
+}
+
 /* The upscale's inputs (upscale.frag) for a pass that reads the picture:
    the source-size targets on units 0-2; in the 3D path (scene3d_pic.frag)
    the 3D render's picture-size ones. */
@@ -1506,15 +1533,9 @@ static void post(const settings *s, int px, int py, int pw, int ph, int ow, int 
     p_glUniform1f(U(pf, "uTime"), (float)(g.frame % 997) / 997.0f);
     p_glUniform1i(U(pf, "uDebug"), debug_view);
     if (threeD) {
-        /* Sharpening (scene3d_pic.frag): RCAS after EASU, CAS at the
-           native render scale; neither in the debug views. */
-        float sh = user_sharpen >= 0.0f ? user_sharpen : g.s3.scaled ? 0.5f : 0.0f;
-        if (debug_view || sh <= 0.0f || !s->effects)
-            p_glUniform2f(U(pf, "uSharp"), 0.0f, 0.0f);
-        else if (g.s3.scaled)
-            p_glUniform2f(U(pf, "uSharp"), 2.0f, sh);   /* FsrRcasCon: exp2(-stops) */
-        else   /* CasSetup's peak */
-            p_glUniform2f(U(pf, "uSharp"), 1.0f, -1.0f / (8.0f + (5.0f - 8.0f) * sh));
+        float sharp[2];
+        s3d_sharpening(s, g.s3.scaled, sharp);
+        p_glUniform2f(U(pf, "uSharp"), sharp[0], sharp[1]);
     }
     if (blend > 0.0f && blend < 1.0f) {
         p_glEnable(GL_BLEND);
@@ -2315,14 +2336,8 @@ static int s3d_render(const ct_scene *sc, const settings *s, int pw, int ph, int
                       float scene_amt)
 {
     float a = s->effects ? scene_amt : 0.0f;
-    float rs = user_render_scale > 0.0f ? user_render_scale : s->render_scale;
-    int rw = pw, rh = ph;
-    if (rs > 0.0f && rs < 0.995f) {
-        rw = (int)lroundf(pw * rs);
-        rh = (int)lroundf(ph * rs);
-        rw = rw < 8 ? 8 : rw;
-        rh = rh < 8 ? 8 : rh;
-    }
+    int rw, rh;
+    s3d_render_size(s, pw, ph, &rw, &rh);
     /* (its targets kept while menus ease it off: no remaking them each time) */
     float ao_base = ao_wanted(s), ao_amt = ao_base * a;
     if (g.float_type != GL_HALF_FLOAT)   /* its depths need half floats */
@@ -2613,6 +2628,8 @@ int hd2d_scene_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu
     memcpy(o->misc, l.misc, sizeof l.misc);
     o->dof_tilt = S3D_DOF_TILT * s->dof_tilt * f->scene_amt;
     o->dof_depth = S3D_DOF_DEPTH * f->scene_amt;
+    s3d_render_size(s, f->pw, f->ph, &o->render_w, &o->render_h);
+    s3d_sharpening(s, o->render_w != f->pw || o->render_h != f->ph, o->sharp);
     float ao = ao_wanted(s);
     if (ao > 0.0f) {
         o->ao_div = ao_divisor(s);
