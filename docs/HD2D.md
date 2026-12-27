@@ -84,8 +84,9 @@ also after a fallback because no Vulkan device could be opened.
   depth of field and the rest of the picture's passes, and the UI flat on top, at full size.
   The world map too: its relief, shimmering water, shadows, occlusion, wrap-around, sprites and
   clouds with their shadows, and the optional entrance marks (`CT_HD2D_3D=marks=1`), with
-  its own camera. No crossfade yet. The 2D view is drawn where the OpenGL
-  diorama draws it too ([below](#the-3d-diorama-hd2d3d)), and for a world map whose
+  its own camera. The crossfade with the 2D view, 8 frames either way, as in OpenGL: with no
+  scene left its last 3D frame fades out, unless the window changed size meanwhile. The 2D
+  view is drawn where the OpenGL diorama draws it too ([below](#the-3d-diorama-hd2d3d)), and for a world map whose
   module gives no cells or tiles. The log says which it is
   (`hd2d_gpu: deck3d: ...`), and with it the render scale, the occlusion's size and the
   sharpening in use. `deck3d` has its own defaults, as in OpenGL
@@ -105,7 +106,9 @@ also after a fallback because no Vulkan device could be opened.
   land and water and their moving shadows in both looks, 515 frames, none skipped; Leene
   Square afterwards identical to `5d9d2d3`'s. Commit `44a0a3e` there: with a still camera
   the shimmer changed samples of the sea and none of the land by more than 5/255, together
-  with the clouds; 515 frames, none skipped; the location afterwards as before.
+  with the clouds; 515 frames, none skipped; the location afterwards as before. Commit
+  `cd372b0` there: the entrance marks show on the real world map in both looks with
+  `marks=1`, and don't by default.
 - **Not ported:** asset packs' art, HD text, the touch
   overlay, `--log-gpu`.
 

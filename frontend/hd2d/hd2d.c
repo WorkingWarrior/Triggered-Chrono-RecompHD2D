@@ -1559,7 +1559,6 @@ static void post(const settings *s, int px, int py, int pw, int ph, int ow, int 
    a game with no scene) is the 2D path; between the two, both are drawn
    and crossfaded. */
 
-#define S3D_FADE_STEP   0.125f   /* 8 frames */
 #define S3D_DOF_TILT    0.25f    /* of the look's tilt-shift band: the real depth does the rest */
 #define S3D_DOF_DEPTH   0.9f
 #define S3D_NEAR        0.15f    /* the camera's planes, in its distance */
@@ -2611,6 +2610,11 @@ static int s3d_wanted(const settings *s, const ct_scene *sc, const sched_ppu_sta
            !(st && !((st->main_enabled | st->sub_enabled) & 3));
 }
 
+int hd2d_scene_wanted(const sched_ppu_state *st)
+{
+    return s3d_wanted(&presets[cur_preset], g.s3.scene, st);
+}
+
 int hd2d_scene_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st,
                      const hd2d_frame *f, hd2d_scene *o)
 {
@@ -2669,8 +2673,6 @@ int hd2d_scene_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu
     memcpy(o->fog, l.fog, sizeof o->fog);
     memcpy(o->depth, l.depth, sizeof o->depth);
     memcpy(o->misc, l.misc, sizeof l.misc);
-    o->dof_tilt = S3D_DOF_TILT * s->dof_tilt * f->scene_amt;
-    o->dof_depth = S3D_DOF_DEPTH * f->scene_amt;
     s3d_sharpening(s, o->render_w != f->pw || o->render_h != f->ph, o->sharp);
     float ao = ao_wanted(s);
     if (ao > 0.0f) {
@@ -2715,6 +2717,8 @@ void hd2d_frame_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_pp
     f->tilt = s->tilt * a * field_amt;
     f->dof_tilt = s->dof_tilt * a * field_amt;
     f->dof_depth = s->dof_depth * a * field_amt;
+    f->dof3_tilt = S3D_DOF_TILT * s->dof_tilt * a;
+    f->dof3_depth = S3D_DOF_DEPTH * a;
     f->dof_radius = dof_radius_for(s, f->ph);
     f->bloom = s->bloom;
     f->bloom_threshold = s->bloom_threshold;

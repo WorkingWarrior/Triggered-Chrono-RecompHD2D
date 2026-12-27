@@ -24,6 +24,7 @@ typedef struct {
     float focus_y, focus_band, focus_ramp;    /* 0 top .. 1 */
     float tilt;                       /* the foreground's enlargement; needs the behind G-buffer */
     float dof_tilt, dof_depth;        /* blur by distance from that line, and from its depth */
+    float dof3_tilt, dof3_depth;      /* the same for the 3D view, whose depth is real */
     float dof_radius;                 /* in texels of the half-size targets */
     float side_dim;                   /* the side fill's brightness, 0: none (black bars) */
     int effects, debug;
@@ -36,6 +37,10 @@ typedef struct {
 void hd2d_frame_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st,
                       int ow, int oh, int offscreen, hd2d_frame *f);
 
+/* Whether the look draws hd2d_set_scene's scene, if any, in 3D. */
+int hd2d_scene_wanted(const sched_ppu_state *st);
+/* The crossfade between the 2D and the 3D view, per frame: 8 frames. */
+#define S3D_FADE_STEP 0.125f
 /* The key light's shadow map, texels a side. */
 #define S3D_SHADOW_SIZE 1024
 /* The most rows the world map's overlay can have, of CT_SCENE_WORLD_STRIDE tiles. */
@@ -62,7 +67,6 @@ typedef struct {
     float light_mvp[16];              /* the key light's view, for its shadow map; as mvp, y up */
     float eye[3];
     float light[3], key[3], ambient[3], around[3], fog[4], depth[4], misc[3];   /* hd2d.c's s3d_look */
-    float dof_tilt, dof_depth;        /* in place of the frame's */
     /* The size to draw the scene at: the picture's, or less (then EASU brings
        it up). Sharpening: mode (0: none, 1: CAS, 2: RCAS), CAS peak or RCAS
        strength. */
