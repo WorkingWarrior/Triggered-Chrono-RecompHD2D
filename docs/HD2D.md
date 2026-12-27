@@ -66,7 +66,10 @@ SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy build/ct_sdl --hd2d --fast \
 ## The SDL_GPU prototype
 
 `build/ct_sdl --hd2d-backend sdlgpu` draws HD-2D through SDL_GPU (Vulkan) instead of
-OpenGL. It is not remembered between runs. The backend really in use is printed at start:
+OpenGL. So does the menu's Look tab, **HD-2D drawn with**, from the next start; that is
+remembered (`settings.ini`, `hd2d_backend=opengl` or `sdlgpu`), the option isn't, and an
+option given wins over it. The row is only HD-2D's: it doesn't turn HD-2D on, the option
+does. Android has no row. The row below it says what is in use. The backend really in use is printed at start:
 `HD-2D backend: SDL_GPU (vulkan, <device>, <driver>)`, or `HD-2D backend: OpenGL 3.3`,
 also after a fallback because no Vulkan device could be opened.
 
@@ -128,7 +131,8 @@ also after a fallback because no Vulkan device could be opened.
 - **`--log-gpu`** prints the same line as with OpenGL and times the same work: the scene
   analysis, the uploads and the picture, the GPU idle before and waited for after, without
   the menu, the overlays or the wait for the display. While it is on, the picture is drawn
-  into a texture and then copied to the window; the copy isn't in the time.
+  into a texture and then copied to the window; the copy isn't in the time. Commit `32495f4`
+  works on the RX 9070.
 - **Not ported:** `CT_HD2D_PROFILE` (above).
 
 The code is `frontend/hd2d/hd2d_gpu.c`; its shaders are in `frontend/hd2d/gpu_shaders/`.

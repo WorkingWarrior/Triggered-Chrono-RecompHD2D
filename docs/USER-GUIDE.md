@@ -281,7 +281,7 @@ look: that is the Look tile now, and R3 still cycles it.
 controller) opens the settings menu over the picture. The game waits while it is open:
 no frame runs and the sound stops, so it picks up exactly where it was. Every change is
 saved at once and, where it can be, applied at once (the look, the camera, the volume
-and co-op change while you watch; the renderer and the Steam Controller driver on the
+and co-op change while you watch; the renderer, what draws HD-2D and the Steam Controller driver on the
 next start).
 
 | | Controller | Keyboard |
@@ -298,7 +298,7 @@ Closing the menu with a button doesn't press it in the game.
 
 | Tab | What is in it |
 | --- | --- |
-| Look | The renderer (original or HD-2D, from the next start), the HD text font and its style and size, the HD-2D look, the picture shape, the 3D diorama's camera tilt and zoom, its render scale (AMD FSR 1), sharpening and ambient occlusion, gyro aiming and its strength, the debug view |
+| Look | The renderer (original or HD-2D, from the next start), what HD-2D is drawn with (OpenGL, or the SDL_GPU prototype, from the next start) and what is in use now, the HD text font and its style and size, the HD-2D look, the picture shape, the 3D diorama's camera tilt and zoom, its render scale (AMD FSR 1), sharpening and ambient occlusion, gyro aiming and its strength, the debug view |
 | Display | Fullscreen, frame pacing (timer or vsync), the menu's text size, integer scale and the CRT look (original picture), the battery mode |
 | Controls | What each back button does, the quick keys (pick a row, then press the key), the Steam Controller driver, fast-forward (on until turned off) and its speed, always run, turbo per button, pausing in the background or when a controller goes, rumble and **Test rumble** |
 | Co-op | Co-op auto / on / off, which player plays which party member, the experimental split screen |
@@ -309,12 +309,13 @@ Closing the menu with a button doesn't press it in the game.
 
 Rows that don't apply right now are grey (the HD-2D settings in the original picture,
 fullscreen in Game Mode). Its settings are in `settings.ini` too, as `renderer=hd2d` or
-`plain`, `cam_tilt=40`, `cam_zoom=100`, `render_scale=auto`, `sharpen=auto`, `ao=auto`,
+`plain`, `hd2d_backend=opengl` or `sdlgpu`, `cam_tilt=40`, `cam_zoom=100`, `render_scale=auto`, `sharpen=auto`, `ao=auto`,
 `ao_size=auto` ([HD2D.md](HD2D.md#render-scale-sharpening-and-ambient-occlusion)),
 `pacing=auto`, `menu_scale=normal`, `volume=100`, `mute_unfocused=off`,
 `audio_interp=gaussian` (or `cubic`, `sinc`), `hd_font=FILE`, `hd_text_style=shadow` (or
-`outline`, `plain`) and `hd_text_size=100`; a `--hd2d`, `--no-hd2d` or `--pacing` at
-launch still wins.
+`outline`, `plain`) and `hd_text_size=100`; a `--hd2d`, `--no-hd2d`,
+`--hd2d-backend` or `--pacing` at launch still wins. If the game doesn't start with SDL_GPU,
+start it once with `--hd2d-backend opengl` and change the row back.
 The mouse cursor hides after 2 seconds without moving.
 
 ### The HD-2D look
@@ -409,8 +410,8 @@ The formats, the axes and units for models, and the sheet workflow are in
 painted over them: for your personal use only.** Models you build from scratch, with
 your own textures, are yours.
 
-Packs need the GL renderer (or `--hd2d-backend sdlgpu`). Without `--hd2d` the game
-switches to the GL renderer with the original look while a pack is loaded.
+Packs need the HD-2D renderer, OpenGL or SDL_GPU. Without `--hd2d` the game
+switches to it with the original look while a pack is loaded.
 
 | Key | What it does |
 | --- | --- |
@@ -459,8 +460,8 @@ After loading a save state (or rewinding) in the middle of a dialogue, the lines
 begun keep the console's letters; the next line or page is in your font again.
 `hd_font=none` (or deleting the line) turns HD text off.
 
-HD text needs the GL renderer or SDL_GPU (`--hd2d-backend sdlgpu`): without `--hd2d` the
-game switches to the GL one with the original look, as for asset packs; with `--no-hd2d`
+HD text needs the HD-2D renderer, OpenGL or SDL_GPU: without `--hd2d` the
+game switches to it with the original look, as for asset packs; with `--no-hd2d`
 there is no HD text. It follows the game
 module (with `--interp-only` there is none). Menus, battle messages and the name entry
 still use the console's font: only the dialogue boxes are done so far.

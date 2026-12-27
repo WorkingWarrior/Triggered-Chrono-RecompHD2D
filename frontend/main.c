@@ -166,8 +166,8 @@
  *       also reads and writes most of settings.ini; every change is saved at
  *       once. settings.ini volume=0-100, mute_unfocused=on, renderer=
  *       plain|hd2d (the menu's choice when neither --hd2d nor --no-hd2d is
- *       given), cam_tilt, cam_zoom, pacing, menu_scale. The mouse cursor
- *       hides after 2 s without moving.
+ *       given), hd2d_backend=opengl|sdlgpu, cam_tilt, cam_zoom, pacing,
+ *       menu_scale. The mouse cursor hides after 2 s without moving.
  *   --menu-test FILE, --hash-log FILE
  *       for tests: scripted menu use (menu_test_load), and per frame a hash
  *       of WRAM and the picture. */
@@ -558,9 +558,10 @@ static int no_pad_hint;   /* port: scripted / dumping runs: no "No controller" m
 static SDL_Window *win;
 static SDL_GLContext glctx;
 static int hd2d_mode, log_gpu, gl_es;   /* gl_es: the context is OpenGL ES (port: menu) */
-/* --hd2d-backend: HD-2D through SDL_GPU (hd2d_gpu.h, a prototype) instead of
-   OpenGL, the default. */
-static int gpu_mode;
+/* HD-2D through SDL_GPU (hd2d_gpu.h, a prototype) instead of OpenGL, the
+   default: --hd2d-backend (backend_given, -1: not given), else the menu's
+   choice (settings.ini hd2d_backend=opengl|sdlgpu). */
+static int gpu_mode, backend_given = -1, backend_saved;
 
 /* The PPU's behind G-buffer: only while the look uses it. */
 static int wants_behind(void) { return hd2d_mode && hd2d_wants_behind(); }
@@ -1307,6 +1308,22 @@ static const char *const renderer_labels[2] = {"Original", "HD-2D"};
 static int get_renderer(void *u) { (void)u; return renderer_saved >= 0 ? renderer_saved : hd2d_mode > 0; }
 static void set_renderer(void *u, int v) { (void)u; renderer_saved = v; }
 static int on_plain(void *u) { (void)u; return !hd2d_mode; }
+/* What HD-2D is drawn with. The row has the saved choice, not this run's. */
+static const char *const backend_labels[2] = {"OpenGL", "SDL_GPU (prototype)"};
+static const char *const backend_values[2] = {"opengl", "sdlgpu"};
+static int get_backend(void *u) { (void)u; return backend_saved; }
+static void set_backend(void *u, int v) { (void)u; backend_saved = v; }
+static int on_backend(void *u) { return hd2d_mode || get_renderer(u); }
+static const char *backend_text(void *u, char *buf, size_t n)
+{
+    (void)u;
+    if (gpu_mode)
+        snprintf(buf, n, "HD-2D, SDL_GPU (%s)", hd2d_gpu_describe());
+    else
+        snprintf(buf, n, "%s", !hd2d_mode ? "Original" : gl_es ? "HD-2D, OpenGL ES 3.0"
+                                                               : "HD-2D, OpenGL 3.3");
+    return buf;
+}
 
 /* Look */
 static const char *const preset_labels[HD2D_PRESETS] = {"Original", "HD-2D subtle", "HD-2D",
@@ -1815,8 +1832,18 @@ static void register_settings(void)
     settings_register(&(setting){
         .label = "Renderer", .category = "Look", .type = SETTING_ENUM, .options = renderer_labels,
         .count = 2, .get = get_renderer, .set = set_renderer, .flags = SETTING_RESTART,
-        .help = "Original: the console's picture, scaled. HD-2D: the OpenGL renderer and its "
-                "looks below. --hd2d and --no-hd2d still win."});
+        .help = "Original: the console's picture, scaled. HD-2D: the renderer with the looks "
+                "below. --hd2d and --no-hd2d still win."});
+#ifndef SDL_PLATFORM_ANDROID   /* SDL_GPU isn't tried there, and no option could undo it */
+    settings_register(&(setting){
+        .key = "hd2d_backend", .label = "HD-2D drawn with", .category = "Look",
+        .type = SETTING_ENUM, .options = backend_labels, .values = backend_values, .count = 2,
+        .get = get_backend, .set = set_backend, .enabled = on_backend, .flags = SETTING_RESTART,
+        .help = "The same picture either way. SDL_GPU needs Vulkan; without it OpenGL draws. "
+                "--hd2d-backend still wins."});
+    settings_register(&(setting){.label = "In use now", .category = "Look", .type = SETTING_INFO,
+                                 .text = backend_text});
+#endif
     settings_register(&(setting){
         .key = "preset", .label = "Look", .category = "Look", .type = SETTING_ENUM,
         .options = preset_labels, .values = preset_values, .count = HD2D_PRESETS, .get = get_preset,
@@ -3552,7 +3579,7 @@ int main(int argc, char **argv)
                 fprintf(stderr, "ct_sdl: --hd2d-backend: opengl or sdlgpu\n");
                 return 2;
             }
-            gpu_mode = !strcmp(v, "sdlgpu");
+            backend_given = !strcmp(v, "sdlgpu");
         } else if (!strcmp(argv[k], "--pacing") && k + 1 < argc) {
             const char *v = argv[++k];
             pace_opt = !strcmp(v, "timer") ? PACE_TIMER : !strcmp(v, "vsync") ? PACE_VSYNC
@@ -3667,11 +3694,12 @@ int main(int argc, char **argv)
         game_mode = device_game_mode(&why);
         if (game_mode)
             fprintf(stderr, "ct_sdl: Steam Game Mode (%s): fullscreen, no cursor\n", why);
-        if (gpu_mode && hd2d_mode < 0) {
+        if (backend_given > 0 && hd2d_mode < 0) {
             fprintf(stderr, "ct_sdl: --hd2d-backend sdlgpu and --no-hd2d exclude each other\n");
             return 2;
         }
-        if (gpu_mode)
+        gpu_mode = backend_given >= 0 ? backend_given : backend_saved;
+        if (backend_given > 0)
             hd2d_mode = 1;   /* asked for by name: beats the saved plain picture */
         if (!hd2d_mode && renderer_saved >= 0)   /* port: the menu's choice (settings.ini renderer=) */
             hd2d_mode = renderer_saved ? 1 : -1;
@@ -3691,7 +3719,7 @@ int main(int argc, char **argv)
                     preset_forced = hd2d_preset();
                     hd2d_set_preset(HD2D_OFF);
                 }
-                fprintf(stderr, "ct_sdl: HD text: drawing through the GL renderer\n");
+                fprintf(stderr, "ct_sdl: HD text: drawing through the HD-2D renderer\n");
             }
         }
         if (n_pack_names && no_hd2d) {
@@ -3708,9 +3736,11 @@ int main(int argc, char **argv)
                     preset_forced = hd2d_preset();
                     hd2d_set_preset(HD2D_OFF);
                 }
-                fprintf(stderr, "ct_sdl: asset packs: drawing through the GL renderer\n");
+                fprintf(stderr, "ct_sdl: asset packs: drawing through the HD-2D renderer\n");
             }
         }
+        if (!hd2d_mode)
+            gpu_mode = 0;   /* the saved choice is HD-2D's alone */
     }
     quit_combo_init(&quitc);
     touch_init(&touch_o);   /* port */

@@ -146,7 +146,7 @@ the 7-inch screen: large text, the Deck's or the Ally's button pictures at the b
 | B | Back; closes the menu |
 | L1 / R1 | The previous / next tab |
 
-The tabs: **Look** (renderer, HD-2D look, aspect, the 3D camera's tilt and zoom, gyro),
+The tabs: **Look** (renderer, what draws HD-2D, HD-2D look, aspect, the 3D camera's tilt and zoom, gyro),
 **Display** (fullscreen, frame pacing, text size, integer scale, CRT, battery mode),
 **Controls** (what each back button does, the quick keys, fast-forward, always run,
 turbo, pausing, rumble and its test), **Co-op** (on / auto / off, who plays which party member), **Packs**,
