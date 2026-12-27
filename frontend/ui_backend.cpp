@@ -205,7 +205,14 @@ void ui_frame_end(void)
 {
     ImGui::Render();
     if (U.ren) {
-        ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), U.ren);
+        /* On a scaled display ImGui works in the window's units, and its
+           backend scales the clipping but leaves the shapes to the renderer. */
+        ImDrawData *dd = ImGui::GetDrawData();
+        float sx = 1, sy = 1;
+        SDL_GetRenderScale(U.ren, &sx, &sy);
+        SDL_SetRenderScale(U.ren, dd->FramebufferScale.x, dd->FramebufferScale.y);
+        ImGui_ImplSDLRenderer3_RenderDrawData(dd, U.ren);
+        SDL_SetRenderScale(U.ren, sx, sy);
     } else if (U.gpu) {
         if (!U.cmd || !U.target)
             return;
