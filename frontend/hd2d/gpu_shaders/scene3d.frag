@@ -3,14 +3,15 @@
 //
 // SDL_GPU backend (hd2d_gpu.c): shaders/scene3d.frag ported for a field
 // map's floors, walls, roofs and sprites, and for the world map's ground
-// (S3D_N_TERRAIN: its normal comes from the height map), water with
-// a shimmer (S3D_N_WATER), sprites, and its overlay layer (clouds): a plane blended over
-// them, and the soft shadows it casts. Each quad names an 8x8 tile in VRAM
-// (scene3d.h's packing), decoded here from the console's VRAM and CGRAM.
+// (S3D_N_TERRAIN: its normal comes from the height map), water with a
+// shimmer (S3D_N_WATER), entrance marks (S3D_N_WATER on a sprite), sprites,
+// and its overlay layer (clouds): a plane blended over them, and the soft
+// shadows it casts. Each quad names an 8x8 tile in VRAM (scene3d.h's
+// packing), decoded here from the console's VRAM and CGRAM.
 // Color 0 is transparent (discarded, so it hides nothing) except on the back
 // layer's floor, where it is the backdrop. Lit relative to the sunlit floor, which keeps its colors, with
 // the key light's shadow map, the point-light map and haze. Not ported yet:
-// the entrance marks; asset packs.
+// asset packs.
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
@@ -33,7 +34,7 @@ layout(std140, set = 3, binding = 0) uniform Params {
     vec4 uOverlay;    // the overlay: scroll, size, px
     vec4 uCloud;      // its height, opacity, shadow amount (0: none)
     vec4 uCloudClear; // xy: where it thins out (over the player); z: its tiles' VRAM address;
-                      // w: seconds, for the water
+                      // w: seconds, for the water and the marks
 };
 
 layout(location = 0) in vec2 vUV;
@@ -93,8 +94,17 @@ void main()
     }
     bool obj = (vTile & (1u << 19)) != 0u;
     int ni = int((vTile >> 20u) & 7u);
+    if (obj && ni == 7) {   // an entrance mark: a pulsing diamond
+        vec2 d = abs(vUV - 4.0);
+        float r = d.x + d.y, pulse = 0.5 + 0.5 * sin(uCloudClear.w * 2.5);
+        if (r > 2.5 + 0.5 * pulse || r < 1.0 + 0.5 * pulse)
+            discard;
+        oLit = vec4(vec3(1.0, 0.86, 0.5) * (0.85 + 0.3 * pulse) * uDepth.z, 0.5);
+        oMat = vec4(0.0, 0.0, 2.0 / 8.0, 0.0);
+        return;
+    }
     int c = tileColor(vTile, vUV);
-    if (tileClear(vTile, c) || (obj && ni == 7))   // (an entrance mark: not ported)
+    if (tileClear(vTile, c))
         discard;
     int pal = (obj ? 128 : 0) + int((vTile >> 15u) & 7u) * ((vTile & (1u << 18)) != 0u ? 4 : 16);
     vec3 col = texelFetch(uCgram, ivec2(c == 0 ? 0 : pal + c, 0), 0).rgb;
