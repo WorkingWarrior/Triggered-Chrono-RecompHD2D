@@ -9,7 +9,7 @@
  * The 3D diorama so far: a field map's floors, walls and roofs and the
  * sprites on it, with the camera, a depth buffer, the key light's shadows
  * and ambient occlusion, the render scale (FSR 1), and the UI over them
- * (draw_scene), in the hd2d3d look. A view it can't draw whole yet stays 2D
+ * (draw_scene), in the hd2d3d and deck3d looks. A view it can't draw whole yet stays 2D
  * (scene3d_ready). */
 #include "hd2d_gpu.h"
 
@@ -137,7 +137,8 @@ static struct {
     int r3_w, r3_h;
     SDL_GPUTexture *t_up;   /* up_w x up_h, the picture's: EASU's; NULL: rendered at that size */
     int up_w, up_h;
-    int said_pct;           /* the render scale last logged */
+    int said_preset, said_pct, said_ao_div;   /* last logged (scene3d_say_quality) */
+    float said_sharp[2];
     SDL_GPUTexture *t_ao[3];   /* the occlusion, its blur's scratch, aoprep.frag's; NULL: off */
     int ao_w, ao_h;
     gpu_mesh map, sprites;
@@ -740,21 +741,53 @@ static int bloom_and_sides(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
 
 static int has_behind(const hd2d_source *s) { return s->behind && s->behind_layers; }
 
-/* Say once per run and reason why hd2d3d shows what it does. */
+/* Say once per look and reason why a 3D look shows what it does. */
 static void scene3d_say(int bit, const char *what)
 {
     if (!(g.said >> bit & 1))
-        fprintf(stderr, "hd2d_gpu: hd2d3d: %s\n", what);
+        fprintf(stderr, "hd2d_gpu: %s: %s\n", hd2d_preset_name(hd2d_preset()), what);
     g.said |= 1u << bit;
+}
+
+/* Say what the 3D view is drawn with, when that changes: the render scale (not
+   its size alone, which follows the window's), the occlusion and the
+   sharpening, as the look or the user's settings have them. */
+static void scene3d_say_quality(const hd2d_frame *f)
+{
+    const hd2d_scene *o = &g.scene;
+    const int pct = (o->render_w * 100 + f->pw / 2) / f->pw;
+    if (pct == g.said_pct && o->ao_div == g.said_ao_div &&
+        !memcmp(o->sharp, g.said_sharp, sizeof o->sharp))
+        return;
+    g.said_pct = pct;
+    g.said_ao_div = o->ao_div;
+    memcpy(g.said_sharp, o->sharp, sizeof o->sharp);
+    char ao[32] = "off", sharp[32] = "off";
+    if (o->ao_div)
+        snprintf(ao, sizeof ao, "1/%d size", o->ao_div);
+    if (o->sharp[0] > 1.5f)
+        snprintf(sharp, sizeof sharp, "RCAS %.2f", o->sharp[1]);
+    else if (o->sharp[0] > 0.5f)
+        snprintf(sharp, sizeof sharp, "CAS");
+    fprintf(stderr,
+            "hd2d_gpu: %s: render scale %d%%: %dx%d, picture %dx%d%s; ambient occlusion %s; "
+            "sharpening %s\n",
+            hd2d_preset_name(hd2d_preset()), pct, o->render_w, o->render_h, f->pw, f->ph,
+            g.t_up ? ", FSR 1" : "", ao, sharp);
 }
 
 /* Whether the frame is a 3D view this backend can draw, g.scene then
    describes it. What it can't draw yet stays the 2D view. */
 static int scene3d_ready(const hd2d_source *s, const hd2d_frame *f)
 {
-    if (!g.p_ui3d || g.no3d || hd2d_preset() != HD2D_3D || !s->st ||
+    if (!g.p_ui3d || g.no3d || !s->st ||
         !hd2d_scene_begin(s->bgrx, s->layers, s->st, f, &g.scene))
         return 0;
+    if (g.said_preset != hd2d_preset()) {   /* another look: say it all again */
+        g.said_preset = hd2d_preset();
+        g.said = 0;
+        g.said_pct = 0;
+    }
     if (g.scene.sc->mode != CT_SCENE_FIELD) {
         scene3d_say(0, "the world map isn't ported yet: 2D view");
         return 0;
@@ -776,13 +809,7 @@ static int scene3d_ready(const hd2d_source *s, const hd2d_frame *f)
         scene3d_say(4, "3D: drawing the map and its sprites");
     else
         scene3d_say(2, "3D: drawing the map, no sprite on screen");
-    /* Its size, when the render scale changes (not with the window's). */
-    const int pct = (rw * 100 + f->pw / 2) / f->pw;
-    if (pct != g.said_pct) {
-        g.said_pct = pct;
-        fprintf(stderr, "hd2d_gpu: hd2d3d: render scale %d%%: %dx%d, picture %dx%d%s\n", pct, rw,
-                rh, f->pw, f->ph, up ? ", FSR 1" : "");
-    }
+    scene3d_say_quality(f);
     return 1;
 }
 

@@ -77,20 +77,25 @@ also after a fallback because no Vulkan device could be opened.
   menu (F1), the controller test's checklist and the FPS and clock overlays, drawn over the
   finished frame. `--shot-window` and `--menu-test`'s `shot` save the frame the window
   shows, menu included.
-- **Works in part, `hd2d3d`:** a field map's floors, walls and roofs as 3D geometry and
+- **Works in part, `hd2d3d` and `deck3d`:** a field map's floors, walls and roofs as 3D geometry and
   its sprites standing on them, with the camera (tilt and zoom, `CT_HD2D_3D`), a depth
   buffer, the key light's shadows, the ambient occlusion (`--ao` and its size), haze, the
   point lights, the render scale and the sharpening (FSR 1 below 100%, CAS at 100%), the
   depth of field and the rest of the picture's passes, and the UI flat on top, at full size.
   No crossfade yet. The 2D view is drawn where the OpenGL diorama draws it too
   ([below](#the-3d-diorama-hd2d3d)), and on the world map. The log says which it is
-  (`hd2d_gpu: hd2d3d: ...`).
+  (`hd2d_gpu: deck3d: ...`), and with it the render scale, the occlusion's size and the
+  sharpening in use. `deck3d` has its own defaults, as in OpenGL
+  ([below](#the-steam-deck-variant-deck3d)).
   Ambient occlusion on a Radeon RX 9070 (commit `3ef9c91`, Leene Square, measured by the
   user): a median render time of 1.47 ms without it, 1.67 ms at half size, 1.59 ms at a
   quarter; no flicker along walls seen in two samples of walking; strength and size
   changes from F10 show at once. There `--ao 0` differed from the build before the
   occlusion by at most 5/255 per channel.
-- **Not ported:** `deck3d` (draws as the 2D look), asset packs' art, HD text, the touch
+  The render scale in `hd2d3d` on the same card (commit `02a18f1`): its F10 settings act at
+  once, no added flicker in the frames of motion checked at 67%, and practically the same
+  render times at 67% and 100%.
+- **Not ported:** the 3D world map, asset packs' art, HD text, the touch
   overlay, `--log-gpu`.
 
 The code is `frontend/hd2d/hd2d_gpu.c`; its shaders are in `frontend/hd2d/gpu_shaders/`.

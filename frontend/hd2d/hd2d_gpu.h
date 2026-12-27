@@ -8,8 +8,8 @@
  * fill, the sharp upscale, the grade and the message, with the UI ungraded.
  * The look, aspect, debug view and message are hd2d.h's (hd2d_set_preset ...);
  * asset packs and HD text are not ported. Of the 3D diorama, a field map's
- * geometry and sprites are (hd2d3d); the world map stays 2D. The caller sets the
- * scene first (hd2d_set_scene).
+ * geometry and sprites are (hd2d3d, deck3d); the world map stays 2D. The
+ * caller sets the scene first (hd2d_set_scene).
  * Shaders: gpu_shaders/, embedded as SPIR-V, so it needs Vulkan. */
 #ifndef HD2D_GPU_H
 #define HD2D_GPU_H
