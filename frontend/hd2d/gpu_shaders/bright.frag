@@ -20,6 +20,7 @@ layout(std140, set = 3, binding = 0) uniform Params {
 };
 
 layout(location = 0) out vec4 oColor;
+layout(location = 1) out vec4 oPlain;   // unmasked, for the side fill (if there is a target)
 
 #include "planes.glsl"
 
@@ -40,6 +41,7 @@ void main()
     vec2 t = 0.5 / (uPic.x > 0.0 ? uPic : vec2(textureSize(uLit, 0)));
     vec3 c = 0.25 * (at(uv + vec2(-t.x, -t.y)) + at(uv + vec2(t.x, -t.y)) +
                      at(uv + vec2(-t.x, t.y)) + at(uv + vec2(t.x, t.y)));
+    oPlain = vec4(c, 1.0);
     if (uThreshold < 0.0) {
         oColor = vec4(c, 1.0);
         return;

@@ -3,8 +3,8 @@
 //
 // SDL_GPU backend (hd2d_gpu.c), pass 4, at the output size: upscale.frag's
 // sharp bilinear upscale with the tilt, and final.frag's depth of field,
-// bloom, grade, vignette, grain, message and debug views. The UI is put back
-// sharp and ungraded. Not ported yet: side fill (the bars are black), HD text.
+// bloom, side fill, grade, vignette, grain, message and debug views. The UI
+// is put back sharp and ungraded. Not ported yet: HD text.
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "sharp.glsl"
@@ -19,6 +19,7 @@ layout(set = 2, binding = 5) uniform sampler2D uBloomB; // linear: eighth size
 layout(set = 2, binding = 6) uniform sampler2D uLitBack;   // linear: the background plane
 layout(set = 2, binding = 7) uniform sampler2D uDof;       // linear, half size: it blurred, a = amount
 layout(set = 2, binding = 8) uniform sampler2D uFgDof;     // linear, half size: the foreground blurred
+layout(set = 2, binding = 9) uniform sampler2D uSoft;      // linear, eighth size: soft copy for the sides
 layout(std140, set = 3, binding = 0) uniform Params {
     vec4 uRect;       // picture rectangle in output pixels: x, y, w, h (top-left origin)
     vec4 uOsdRect;    // the message's
@@ -27,6 +28,7 @@ layout(std140, set = 3, binding = 0) uniform Params {
     int uEffects, uDebug;   // uDebug: 0 off, 1 classes, 2 depth, 3 blur amount,
                             // 4 split compare, 5 background plane
     float uBloom;
+    float uSideDim;   // 0: no side fill, black bars
     vec4 uFocus;      // dof.glsl
     vec4 uDof3;
     vec4 uTilt;       // planes.glsl
@@ -76,8 +78,29 @@ vec3 grade(vec3 c, vec2 uv)
 vec3 shade(vec2 fc)
 {
     vec2 uv = (fc - uRect.xy) / uRect.zw;   // picture coordinates, 0..1 inside
-    if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0))))
-        return vec3(0.0);
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) {
+        if (uSideDim <= 0.0)
+            return vec3(0.0);
+        // Side fill: the soft copy mirrored at the picture's edge (a blurred
+        // reflection, not stretched edge columns), dimmed with distance.
+        // Bars above and below (a tall window) mirror and fade the same
+        // way, in picture heights, not the edge row smeared down the bar.
+        vec2 q = uv;
+        float out_ = max(max(-uv.x, uv.x - 1.0), max(-uv.y, uv.y - 1.0));
+        q.x = uv.x < 0.0 ? -uv.x * 0.7 : uv.x > 1.0 ? 1.0 - (uv.x - 1.0) * 0.7 : uv.x;
+        q.y = uv.y < 0.0 ? -uv.y * 0.7 : uv.y > 1.0 ? 1.0 - (uv.y - 1.0) * 0.7 : uv.y;
+        q = clamp(q, vec2(0.002), vec2(0.998));
+        // A 9-tap disc on top of the soft copy's blur: no visible blobs.
+        vec2 r = 2.5 / vec2(textureSize(uSoft, 0));
+        vec3 c = texture(uSoft, q).rgb * 0.2;
+        for (int k = 0; k < 8; k++) {
+            float a = float(k) * 0.785398;
+            c += texture(uSoft, clamp(q + vec2(cos(a), sin(a)) * r, vec2(0.002), vec2(0.998))).rgb * 0.1;
+        }
+        c *= uSideDim;
+        float fade = 1.0 - smoothstep(0.0, 0.35, out_);
+        return c * (0.35 + 0.65 * fade);
+    }
     vec4 scene, back, mat;
     planes(uv, uRect.zw / vec2(textureSize(uLit, 0)), uTilt.xyz, scene, back, mat);
     if (uDebug == 1)

@@ -71,14 +71,14 @@ also after a fallback because no Vulkan device could be opened.
 
 - **Works:** the classification and lighting pass (pass 1 below: relief, actor shadows,
   contact occlusion, rim, haze, point lights), the diorama tilt, the depth of field, the
-  bloom, the sharp upscale with the UI ungraded, the color grade, vignette and grain,
-  on-screen messages, the aspects, the debug views,
+  bloom, the side fill, the sharp upscale with the UI ungraded, the color grade, vignette
+  and grain, on-screen messages, the aspects, the debug views,
   screenshots, resizing, fullscreen, and `--pacing`; the settings menu (F10), the quick
   menu (F1), the controller test's checklist and the FPS and clock overlays, drawn over the
   finished frame. `--shot-window` and `--menu-test`'s `shot` save the frame the window
   shows, menu included.
-- **Not ported:** the side fill (black bars), the 3D diorama (its looks draw as the 2D
-  one), asset packs' art, HD text, the touch overlay, `--log-gpu`.
+- **Not ported:** the 3D diorama (its looks draw as the 2D one), asset packs' art,
+  HD text, the touch overlay, `--log-gpu`.
 
 The code is `frontend/hd2d/hd2d_gpu.c`; its shaders are in `frontend/hd2d/gpu_shaders/`.
 After changing one, run `tools/embed_spirv.py` (needs `glslangValidator`) and commit the

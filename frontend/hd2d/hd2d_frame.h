@@ -22,6 +22,7 @@ typedef struct {
     float tilt;                       /* the foreground's enlargement; needs the behind G-buffer */
     float dof_tilt, dof_depth;        /* blur by distance from that line, and from its depth */
     float dof_radius;                 /* in texels of the half-size targets */
+    float side_dim;                   /* the side fill's brightness, 0: none (black bars) */
     int effects, debug;
     float time;                       /* the grain's seed, 0..1 */
     float osd_alpha;                  /* 0: no message */

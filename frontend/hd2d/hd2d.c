@@ -1378,6 +1378,14 @@ static float dof_radius_for(const settings *s, int ph)
     return s->dof_radius * (float)ph / 1080.0f * 2.0f;
 }
 
+/* Whether the look fills the output around the picture. */
+static int wants_sides(const settings *s, int px, int py, int pw, int ow)
+{
+    return (px > 0 || py > 0) &&
+           /* the deck look: only where the bars are over 20% of the width */
+           (!s->side_fill_wide_only || (ow - pw) * 5 > ow);
+}
+
 /* 2-5: the passes that read the picture, from the 2D path's source-size
    targets or (threeD) the 3D render's; with blend in (0, 1) the final
    pass is mixed over what is already there by that much (crossfade). */
@@ -1419,9 +1427,7 @@ static void post(const settings *s, int px, int py, int pw, int ph, int ow, int 
        picture, only made when the picture leaves part of the output
        uncovered. One pass reads the picture for both: quarter[0] gets the
        bloom source, quarter[1] the plain copy. */
-    int sides = (px > 0 || py > 0) &&
-                /* the deck look: only where the bars are over 20% of the width */
-                (!s->side_fill_wide_only || (ow - pw) * 5 > ow);
+    int sides = wants_sides(s, px, py, pw, ow);
     if (s->effects || sides) {
         p_glUseProgram(g.prog[pb]);
         bind_picture(pb, pw, ph, tilt);
@@ -2504,6 +2510,7 @@ void hd2d_frame_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_pp
     f->bloom = s->bloom;
     f->bloom_threshold = s->bloom_threshold;
     f->bloom_quarter_only = s->bloom_quarter_only;
+    f->side_dim = wants_sides(s, f->px, f->py, f->pw, ow) ? s->side_dim : 0.0f;
     f->effects = s->effects;
     f->debug = debug_view;
     f->time = (float)(g.frame % 997) / 997.0f;
