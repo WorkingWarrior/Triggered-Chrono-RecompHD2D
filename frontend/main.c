@@ -826,6 +826,14 @@ static void take_shots(long f)
     }
 }
 
+/* --log-gpu: the frame just presented, HD-2D's part. */
+static void log_gpu_ms(int w, int h)
+{
+    if (log_gpu && sched_frame_count() % 60 == 0)
+        fprintf(stderr, "ct_sdl: frame %ld hd2d %dx%d %.2f ms\n", sched_frame_count(), w, h,
+                hd2d_last_ms());
+}
+
 /* The SDL_GPU backend's present: the picture, the menu or the overlays over
    it. The shots of the window are of the frame it shows, read back as it is
    presented (the GL path reads the back buffer just before). */
@@ -870,6 +878,8 @@ static void present_gpu(const hd2d_source *s)
         window_shot_path = NULL;
     }
     free(px);
+    if (s->st)   /* not the setup screens, as with OpenGL */
+        log_gpu_ms(w, h);
 }
 
 static void present_hd2d(void)
@@ -891,9 +901,7 @@ static void present_hd2d(void)
     }
     take_window_shot(w, h);
     SDL_GL_SwapWindow(win);
-    if (log_gpu && sched_frame_count() % 60 == 0)
-        fprintf(stderr, "ct_sdl: frame %ld hd2d %dx%d %.2f ms\n", sched_frame_count(), w, h,
-                hd2d_last_ms());
+    log_gpu_ms(w, h);
 }
 
 static void settings_save(void);

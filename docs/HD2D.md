@@ -50,7 +50,8 @@ To see where the time goes, set `CT_HD2D_PROFILE=FILE`. Every frame then appends
 to FILE with the GPU time of each pass, from timestamp queries read back a few frames
 later so they don't stall anything, plus the CPU time of the scene analysis and the
 uploads, and with `--log-gpu` the frame's total. It needs timer queries: OpenGL 3.3, or
-OpenGL ES with `EXT_disjoint_timer_query`.
+OpenGL ES with `EXT_disjoint_timer_query`. The SDL_GPU backend doesn't write it: SDL_GPU
+has no timer queries.
 
 To render headlessly, for example on CI or over SSH, set `SDL_VIDEODRIVER=offscreen`.
 That gives a GPU context through EGL with no window (add `CT_HD2D_GLES=1` for an OpenGL
@@ -122,8 +123,13 @@ also after a fallback because no Vulkan device could be opened.
   and the menu's Packs tab change them while playing. Commit `c80c21e` works on
   the RX 9070.
 - **The touch controls** ([USER-GUIDE.md](USER-GUIDE.md)) are drawn as with OpenGL, in the
-  window under the overlays, in edit mode and in screenshots.
-- **Not ported:** `--log-gpu`.
+  window under the overlays, in edit mode and in screenshots. Commit `8c4401d` works on
+  the RX 9070.
+- **`--log-gpu`** prints the same line as with OpenGL and times the same work: the scene
+  analysis, the uploads and the picture, the GPU idle before and waited for after, without
+  the menu, the overlays or the wait for the display. While it is on, the picture is drawn
+  into a texture and then copied to the window; the copy isn't in the time.
+- **Not ported:** `CT_HD2D_PROFILE` (above).
 
 The code is `frontend/hd2d/hd2d_gpu.c`; its shaders are in `frontend/hd2d/gpu_shaders/`.
 After changing one, run `tools/embed_spirv.py` (needs `glslangValidator`) and commit the

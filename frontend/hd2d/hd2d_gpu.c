@@ -207,7 +207,7 @@ static struct {
     SDL_GPUCommandBuffer *cmd;
     SDL_GPUTexture *swap;
     Uint32 w, h;
-    SDL_GPUTexture *t_cap;   /* a captured frame's */
+    SDL_GPUTexture *t_cap;   /* a captured or timed frame's */
     SDL_GPUTransferBuffer *cap_buf;
     int osd_w, osd_h;   /* the message, in units (osd_text.h) */
     /* Asset packs: the atlas (an array texture, 1 x 1 without one) and its
@@ -1864,19 +1864,62 @@ static void capture_free(void)
 }
 
 /* The swapchain can't be read back: a captured frame is drawn into a texture
-   of its format and size, which hd2d_gpu_end reads and copies to the window. */
-static int capture_make(void)
+   of its format and size, which hd2d_gpu_end reads and copies to the window.
+   read 0: only copied (a timed frame). */
+static int capture_make(int read)
 {
     SDL_GPUTransferBufferCreateInfo ci = {.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,
                                           .size = g.w * g.h * 4};
     g.t_cap = make_tex(hd2d_gpu_format(),
                        SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, (int)g.w,
                        (int)g.h);
-    g.cap_buf = g.t_cap ? SDL_CreateGPUTransferBuffer(g.dev, &ci) : NULL;
-    if (g.cap_buf)
+    g.cap_buf = g.t_cap && read ? SDL_CreateGPUTransferBuffer(g.dev, &ci) : NULL;
+    if (g.t_cap && (g.cap_buf || !read))
         return 0;
     capture_free();
     return -1;
+}
+
+/* The picture with hd2d_set_timing on, into t_cap: on its own, so that the
+   clock has what hd2d_render's has: the analysis, the uploads and the drawing,
+   not the wait for the window's texture nor the menu or the overlays. */
+static int record_timed(const hd2d_source *s)
+{
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(g.dev);
+    if (!cmd)
+        return -1;
+    if (!SDL_WaitForGPUIdle(g.dev)) {
+        SDL_CancelGPUCommandBuffer(cmd);
+        return -1;
+    }
+    const uint64_t t0 = SDL_GetPerformanceCounter();
+    hd2d_frame f;
+    const float mix = frame_begin(s, (int)g.w, (int)g.h, 0, &f);
+    if (record(cmd, g.p_window, g.p_window_mix, g.t_cap, s, &f, mix)) {
+        SDL_CancelGPUCommandBuffer(cmd);
+        return -1;
+    }
+    SDL_GPUFence *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+    if (!fence)
+        return -1;
+    const bool ok = SDL_WaitForGPUFences(g.dev, true, &fence, 1);
+    hd2d_note_ms((double)(SDL_GetPerformanceCounter() - t0) * 1000.0 /
+                 (double)SDL_GetPerformanceFrequency());
+    SDL_ReleaseGPUFence(g.dev, fence);
+    return ok ? 0 : -1;
+}
+
+/* begin's picture. 0, or -1. */
+static int begin_picture(SDL_GPUCommandBuffer *cmd, const hd2d_source *s, int capture)
+{
+    const int timed = hd2d_timing();
+    if ((capture || timed) && capture_make(capture))
+        return -1;
+    if (timed)
+        return record_timed(s);
+    hd2d_frame f;
+    const float mix = frame_begin(s, (int)g.w, (int)g.h, 0, &f);
+    return record(cmd, g.p_window, g.p_window_mix, g.t_cap ? g.t_cap : g.swap, s, &f, mix);
 }
 
 int hd2d_gpu_begin(const hd2d_source *s, int capture, int *w, int *h)
@@ -1902,10 +1945,7 @@ int hd2d_gpu_begin(const hd2d_source *s, int capture, int *w, int *h)
         fade_step(hd2d_scene_wanted(s->st) && s->st && g.p_ui3d && !g.no3d && !g.refused);
         return SDL_SubmitGPUCommandBuffer(cmd) ? 0 : fail("cannot submit the frame");
     }
-    hd2d_frame f;
-    const float mix = frame_begin(s, (int)g.w, (int)g.h, 0, &f);
-    if ((capture && capture_make()) ||
-        record(cmd, g.p_window, g.p_window_mix, g.t_cap ? g.t_cap : g.swap, s, &f, mix)) {
+    if (begin_picture(cmd, s, capture)) {
         fail("cannot draw the frame");
         g.v.ok = 0;
         g.text_ok = 0;
@@ -2026,7 +2066,7 @@ int hd2d_gpu_end(uint8_t *pixels)
                               .filter = SDL_GPU_FILTER_NEAREST};
         SDL_BlitGPUTexture(cmd, &bi);
     }
-    if (g.t_cap && pixels) {
+    if (g.cap_buf && pixels) {
         download(cmd, g.t_cap, g.cap_buf, g.w, g.h);
         r = submit_and_read(cmd, g.cap_buf,
                             hd2d_gpu_format() == SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, g.w * g.h,

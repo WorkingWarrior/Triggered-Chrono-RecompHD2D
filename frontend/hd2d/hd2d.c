@@ -414,6 +414,8 @@ int hd2d_aspect(void) { return aspect_mode; }
 void hd2d_set_timing(int on) { timing = on; }
 int hd2d_wants_scene(void) { return presets[cur_preset].scene3d; }
 double hd2d_last_ms(void) { return last_ms; }
+int hd2d_timing(void) { return timing; }
+void hd2d_note_ms(double ms) { last_ms = ms; }
 
 /* The 3D diorama's quality, as set (0 / -1: the preset's). */
 static float user_render_scale, user_sharpen = -1.0f, user_ao = -1.0f;

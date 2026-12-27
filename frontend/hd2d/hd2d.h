@@ -179,8 +179,9 @@ void hd2d_camera(float *tilt, float *zoom);
 void hd2d_set_world_camera(float tilt, float zoom);
 void hd2d_world_camera(float *tilt, float *zoom);
 
-/* GPU time of the last hd2d_render in milliseconds (glFinish-bracketed:
-   only measured when timing is on, as it stalls the pipeline). */
+/* Time of the last hd2d_render, or of the last hd2d_gpu_begin's picture, in
+   milliseconds, the GPU waited for before and after (only measured when
+   timing is on, as it stalls the pipeline). */
 void hd2d_set_timing(int on);
 double hd2d_last_ms(void);
 

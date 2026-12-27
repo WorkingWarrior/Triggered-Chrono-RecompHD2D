@@ -109,4 +109,8 @@ typedef struct {
 int hd2d_scene_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st,
                      const hd2d_frame *f, hd2d_scene *o);
 
+/* hd2d_set_timing's, and what hd2d_last_ms gives from now on. */
+int hd2d_timing(void);
+void hd2d_note_ms(double ms);
+
 #endif
