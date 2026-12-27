@@ -133,6 +133,19 @@ also after a fallback because no Vulkan device could be opened.
   the menu, the overlays or the wait for the display. While it is on, the picture is drawn
   into a texture and then copied to the window; the copy isn't in the time. Commit `32495f4`
   works on the RX 9070.
+- **All of it on the RX 9070** (commit `8e0c427`, RADV, virtual Wayland, measured by the
+  user): in `hd2d3d` and `deck3d` a battle, a resize in the middle of the crossfade from 2D,
+  scrolling, the world map's edge (from a state changed to let the player cross water), the
+  dynamic game module, and a restart with a pack and SDL_GPU both saved in the menu work.
+  Median times from `--log-gpu` at 1280x800, Leene Square, 12 samples each from frames 8460
+  to 9120:
+
+  | | SDL_GPU | OpenGL |
+  | --- | --- | --- |
+  | `hd2d` | 0.480 ms | 0.870 ms |
+  | `hd2d3d` | 0.845 ms | 1.280 ms |
+  | `deck3d` | 0.810 ms | 1.210 ms |
+
 - **Not ported:** `CT_HD2D_PROFILE` (above).
 
 The code is `frontend/hd2d/hd2d_gpu.c`; its shaders are in `frontend/hd2d/gpu_shaders/`.

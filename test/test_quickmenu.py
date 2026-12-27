@@ -62,7 +62,8 @@ def main() -> int:
             f.write("\n".join([
                 f"{open_at} down 0.4,0.5 0", f"{open_at} down 0.5,0.5 1", f"{open_at} down 0.6,0.5 2",
                 f"{open_at + 4} up 0", f"{open_at + 4} up 1", f"{open_at + 4} up 2",
-                f"{open_at + 60} down 0.2,0.5 3", f"{open_at + 62} up 3",   # shows the overlay
+                # shows the overlay; an empty spot, as a control would act in the game
+                f"{open_at + 60} down 0.5,0.5 3", f"{open_at + 62} up 3",
                 f"{open_at + 70} down 0.5,0.02 4", f"{open_at + 72} up 4",  # the handle
             ]) + "\n")
         logs, errs, inis = {}, {}, {}

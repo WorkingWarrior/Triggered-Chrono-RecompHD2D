@@ -55,7 +55,9 @@ def main() -> int:
                     f.write("\n".join([
                         f"open {open_at}",
                         "wait 3",
-                        "button dpdown",          # Renderer -> Look
+                        "button dpdown",          # Renderer -> HD-2D drawn with
+                        "button dpdown",          # -> In use now
+                        "button dpdown",          # -> Look
                         "button dpright",         # HD-2D -> HD-2D Steam Deck
                         "button rightshoulder",   # Look -> Display -> ... Audio
                         "button rightshoulder",
