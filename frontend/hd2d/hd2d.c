@@ -1538,7 +1538,6 @@ static void post(const settings *s, int px, int py, int pw, int ph, int ow, int 
    a game with no scene) is the 2D path; between the two, both are drawn
    and crossfaded. */
 
-#define S3D_SHADOW_SIZE 1024
 #define S3D_FADE_STEP   0.125f   /* 8 frames */
 #define S3D_DOF_TILT    0.25f    /* of the look's tilt-shift band: the real depth does the rest */
 #define S3D_DOF_DEPTH   0.9f
@@ -2177,6 +2176,22 @@ static void s3d_lighting(const ct_scene *sc, const settings *s, const s3d_cam *c
     v3_norm(l->light);
 }
 
+/* The key light's view, for its shadow map: a square around what the camera
+   looks at. OpenGL's clip space, y up. */
+static void s3d_light_view(const s3d_cam *c, const float *L, float *lmvp)
+{
+    const float *at = c->at;
+    float R = 300.0f / c->zoom, far_ = 1200.0f;
+    float leye[3] = {at[0] + L[0] * far_ * 0.5f, at[1] + L[1] * far_ * 0.5f,
+                     at[2] + L[2] * far_ * 0.5f - 60.0f};
+    float lat[3] = {at[0], 0.0f, at[2] - 60.0f};
+    float lup[3] = {0.0f, 0.0f, -1.0f};
+    float lview[16], lproj[16];
+    m4_look(lview, leye, lat, lup);
+    m4_ortho(lproj, R, R, 1.0f, far_);
+    m4_mul(lmvp, lproj, lview);
+}
+
 /* The 3D view into g.s3's targets: the surfaces at the render scale,
    their ambient occlusion, EASU up to the picture size when the render
    scale is below 1, the UI on top at the picture size. post() reads the
@@ -2315,7 +2330,7 @@ static int s3d_render(const ct_scene *sc, const settings *s, int pw, int ph, int
     s3d_lighting(sc, s, &cam, a, &look);
     const float *eye = cam.eye, *at = cam.at, *view = cam.view, *proj = cam.proj,
                 *mvp = cam.mvp, *L = look.light;
-    float dist = cam.dist, zoom = cam.zoom;
+    float dist = cam.dist;
     if (world) {
         s3d_world_view(sc, eye, at, cam.up, cam.fovy, dist, rw, rh);   /* snapped to the render target */
     } else {
@@ -2324,16 +2339,8 @@ static int s3d_render(const ct_scene *sc, const settings *s, int pw, int ph, int
         cloud_ni = 0;
     }
 
-    /* The key light's view, for its shadow map. */
-    float R = 300.0f / zoom, far_ = 1200.0f;
-    float leye[3] = {at[0] + L[0] * far_ * 0.5f, at[1] + L[1] * far_ * 0.5f,
-                     at[2] + L[2] * far_ * 0.5f - 60.0f};
-    float lat[3] = {at[0], 0.0f, at[2] - 60.0f};
-    float lup[3] = {0.0f, 0.0f, -1.0f};
-    float lview[16], lproj[16], lmvp[16];
-    m4_look(lview, leye, lat, lup);
-    m4_ortho(lproj, R, R, 1.0f, far_);
-    m4_mul(lmvp, lproj, lview);
+    float lmvp[16];
+    s3d_light_view(&cam, L, lmvp);
 
     p_glEnable(GL_DEPTH_TEST);
     p_glDepthFunc(world ? GL_LEQUAL : GL_LESS);   /* the world map's front layer: on the same corners */
@@ -2584,6 +2591,7 @@ int hd2d_scene_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu
     s3d_look l;
     s3d_lighting(sc, s, &c, f->scene_amt, &l);
     memcpy(o->mvp, c.mvp, sizeof o->mvp);
+    s3d_light_view(&c, l.light, o->light_mvp);
     memcpy(o->eye, c.eye, sizeof o->eye);
     memcpy(o->light, l.light, sizeof o->light);
     memcpy(o->key, l.key, sizeof o->key);

@@ -79,9 +79,9 @@ also after a fallback because no Vulkan device could be opened.
   shows, menu included.
 - **Works in part, `hd2d3d`:** a field map's floors, walls and roofs as 3D geometry and
   its sprites standing on them, with the camera (tilt and zoom, `CT_HD2D_3D`), a depth
-  buffer, haze, the point lights, the depth of field and the rest of the picture's passes,
-  and the UI flat on top. No shadows, ambient occlusion, sharpening, render scale or
-  crossfade yet. The 2D view is drawn where the OpenGL diorama draws it too
+  buffer, the key light's shadows, haze, the point lights, the depth of field and the rest
+  of the picture's passes, and the UI flat on top. No ambient occlusion, sharpening, render
+  scale or crossfade yet. The 2D view is drawn where the OpenGL diorama draws it too
   ([below](#the-3d-diorama-hd2d3d)), and on the world map. The log says which it is
   (`hd2d_gpu: hd2d3d: ...`).
 - **Not ported:** `deck3d` (draws as the 2D look), asset packs' art, HD text, the touch

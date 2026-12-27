@@ -36,6 +36,9 @@ typedef struct {
 void hd2d_frame_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st,
                       int ow, int oh, int offscreen, hd2d_frame *f);
 
+/* The key light's shadow map, texels a side. */
+#define S3D_SHADOW_SIZE 1024
+
 /* The 3D diorama's view of the scene (hd2d_set_scene) for the frame f. */
 typedef struct {
     const ct_scene *sc;               /* mode, VRAM; the rest only for CT_SCENE_FIELD: */
@@ -45,6 +48,7 @@ typedef struct {
     uint8_t palette[256 * 4];         /* CGRAM, RGBA8 */
     const uint8_t *box;               /* per console pixel: 1 if it goes over the 3D picture as the UI does */
     float mvp[16];                    /* the camera; column-major, OpenGL's clip space, y down */
+    float light_mvp[16];              /* the key light's view, for its shadow map; as mvp, y up */
     float eye[3];
     float light[3], key[3], ambient[3], around[3], fog[4], depth[4], misc[3];   /* hd2d.c's s3d_look */
     float dof_tilt, dof_depth;        /* in place of the frame's */

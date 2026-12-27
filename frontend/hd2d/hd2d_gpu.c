@@ -7,8 +7,8 @@
  * picture's size.
  *
  * The 3D diorama so far: a field map's floors, walls and roofs and the
- * sprites on it, with the camera, a depth buffer and the UI over them (draw_scene), in the hd2d3d
- * look. A view it can't draw whole yet stays 2D (scene3d_ready). */
+ * sprites on it, with the camera, a depth buffer, the key light's shadows
+ * and the UI over them (draw_scene), in the hd2d3d look. A view it can't draw whole yet stays 2D (scene3d_ready). */
 #include "hd2d_gpu.h"
 
 #include <stddef.h>
@@ -103,7 +103,9 @@ static struct {
     SDL_GPUGraphicsPipeline *p_bright2;   /* with the plain copy too */
     SDL_GPUGraphicsPipeline *p_window, *p_shot;
     /* The 3D diorama; p_ui3d NULL: it can't be made, the 2D view stands in. */
-    SDL_GPUGraphicsPipeline *p_scene3d, *p_ui3d;
+    SDL_GPUGraphicsPipeline *p_shadow3d, *p_scene3d, *p_ui3d;
+    SDL_GPUTexture *t_shadow;   /* S3D_SHADOW_SIZE square, depth */
+    SDL_GPUSampler *compare;    /* its lookup */
     SDL_GPUTextureFormat depth_format;
     SDL_GPUTexture *t_vram, *t_cgram, *t_box;
     SDL_GPUTexture *t3_lit, *t3_mat, *t3_depth;   /* pic3_w x pic3_h */
@@ -187,13 +189,14 @@ static SDL_GPUGraphicsPipeline *make_pipeline(SDL_GPUShader *vs, SDL_GPUShader *
     return SDL_CreateGPUGraphicsPipeline(g.dev, &ci);
 }
 
-static SDL_GPUSampler *make_sampler(SDL_GPUFilter f)
+static SDL_GPUSampler *make_sampler(SDL_GPUFilter f, int compare)
 {
     SDL_GPUSamplerCreateInfo ci = {
         .min_filter = f, .mag_filter = f, .mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST,
         .address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
         .address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
-        .address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE};
+        .address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+        .compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL, .enable_compare = compare != 0};
     return SDL_CreateGPUSampler(g.dev, &ci);
 }
 
@@ -248,13 +251,24 @@ static int scene3d_make(void)
         !(g.t_cgram = make_tex(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, in, 256, 1)) ||
         !(g.t_box = make_tex(SDL_GPU_TEXTUREFORMAT_R8_UNORM, in, SCHED_WIDTH, SCHED_HEIGHT)))
         return -1;
-    SDL_GPUShader *sh[4] = {
+    const SDL_GPUTextureUsageFlags depth_in =
+        SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    const SDL_GPUTextureFormat shadow_format =
+        SDL_GPUTextureSupportsFormat(g.dev, SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
+                                     SDL_GPU_TEXTURETYPE_2D, depth_in)
+            ? SDL_GPU_TEXTUREFORMAT_D32_FLOAT : SDL_GPU_TEXTUREFORMAT_D24_UNORM;
+    if (!(g.t_shadow = make_tex(shadow_format, depth_in, S3D_SHADOW_SIZE, S3D_SHADOW_SIZE)) ||
+        !(g.compare = make_sampler(SDL_GPU_FILTER_LINEAR, 1)))
+        return -1;
+    SDL_GPUShader *sh[5] = {
         make_shader(spv_scene3d_vert, sizeof spv_scene3d_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 1),
-        make_shader(spv_scene3d_frag, sizeof spv_scene3d_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1),
+        make_shader(spv_scene3d_frag, sizeof spv_scene3d_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 4, 1),
         make_shader(spv_fullscreen_vert, sizeof spv_fullscreen_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0,
                     0),
-        make_shader(spv_ui3d_frag, sizeof spv_ui3d_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1)};
-    if (sh[0] && sh[1] && sh[2] && sh[3]) {
+        make_shader(spv_ui3d_frag, sizeof spv_ui3d_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1),
+        make_shader(spv_shadow3d_frag, sizeof spv_shadow3d_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 1,
+                    0)};
+    if (sh[0] && sh[1] && sh[2] && sh[3] && sh[4]) {
         const SDL_GPUTextureFormat fmt[2] = {LIT_FORMAT, MAT_FORMAT};
         const SDL_GPUColorTargetDescription ct[2] = {{.format = fmt[0]}, {.format = fmt[1]}};
         const SDL_GPUVertexBufferDescription vb = {.slot = 0, .pitch = sizeof(s3d_vertex)};
@@ -265,20 +279,30 @@ static int scene3d_make(void)
              .offset = offsetof(s3d_vertex, u)},
             {.location = 2, .format = SDL_GPU_VERTEXELEMENTFORMAT_UINT,
              .offset = offsetof(s3d_vertex, tile)}};
-        const SDL_GPUGraphicsPipelineCreateInfo ci = {
+        SDL_GPUGraphicsPipelineCreateInfo ci = {
             .vertex_shader = sh[0], .fragment_shader = sh[1],
             .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
             .vertex_input_state = {.vertex_buffer_descriptions = &vb, .num_vertex_buffers = 1,
                                    .vertex_attributes = va, .num_vertex_attributes = 3},
+            .rasterizer_state = {.enable_depth_clip = true},
             .depth_stencil_state = {.compare_op = SDL_GPU_COMPAREOP_LESS,
                                     .enable_depth_test = true, .enable_depth_write = true},
             .target_info = {.color_target_descriptions = ct, .num_color_targets = 2,
                             .depth_stencil_format = g.depth_format,
                             .has_depth_stencil_target = true}};
         g.p_scene3d = SDL_CreateGPUGraphicsPipeline(g.dev, &ci);
-        g.p_ui3d = g.p_scene3d ? make_pipeline(sh[2], sh[3], fmt, 2) : NULL;
+        /* The shadow map: depth alone, pushed back a little (hd2d.c's
+           glPolygonOffset). */
+        ci.fragment_shader = sh[4];
+        ci.rasterizer_state.enable_depth_bias = true;
+        ci.rasterizer_state.depth_bias_slope_factor = 1.5f;
+        ci.rasterizer_state.depth_bias_constant_factor = 2.0f;
+        ci.target_info = (SDL_GPUGraphicsPipelineTargetInfo){
+            .depth_stencil_format = shadow_format, .has_depth_stencil_target = true};
+        g.p_shadow3d = SDL_CreateGPUGraphicsPipeline(g.dev, &ci);
+        g.p_ui3d = g.p_scene3d && g.p_shadow3d ? make_pipeline(sh[2], sh[3], fmt, 2) : NULL;
     }
-    release_shaders(sh, 4);
+    release_shaders(sh, 5);
     return g.p_ui3d ? 0 : -1;
 }
 
@@ -325,8 +349,8 @@ int hd2d_gpu_init(SDL_Window *win)
         !(g.t_mat = make_tex(MAT_FORMAT, target, SCHED_WIDTH, SCHED_HEIGHT)) ||
         !(g.t_emit[0] = make_tex(LIT_FORMAT, target, EMIT_W, EMIT_H)) ||
         !(g.t_emit[1] = make_tex(LIT_FORMAT, target, EMIT_W, EMIT_H)) ||
-        !(g.nearest = make_sampler(SDL_GPU_FILTER_NEAREST)) ||
-        !(g.linear = make_sampler(SDL_GPU_FILTER_LINEAR)) ||
+        !(g.nearest = make_sampler(SDL_GPU_FILTER_NEAREST, 0)) ||
+        !(g.linear = make_sampler(SDL_GPU_FILTER_LINEAR, 0)) ||
         !(g.upload = SDL_CreateGPUTransferBuffer(g.dev, &tb)))
         goto bad;
     if (scene3d_make())
@@ -440,6 +464,9 @@ void hd2d_gpu_shutdown(void)
         SDL_ReleaseGPUTexture(g.dev, g.t_box);
         mesh_free(&g.map);
         mesh_free(&g.sprites);
+        SDL_ReleaseGPUTexture(g.dev, g.t_shadow);
+        SDL_ReleaseGPUSampler(g.dev, g.compare);
+        SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_shadow3d);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_scene3d);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_ui3d);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_emit);
@@ -760,38 +787,73 @@ static int scene3d_upload(SDL_GPUCopyPass *cp)
     return mesh_upload(cp, &g.sprites, g.scene.sprites, 256);
 }
 
-static void mesh_draw(SDL_GPURenderPass *rp, const gpu_mesh *b)
+/* From index first on. */
+static void mesh_draw(SDL_GPURenderPass *rp, const gpu_mesh *b, Uint32 first)
 {
-    if (!b->ni)
+    if (b->ni <= first)
         return;
     SDL_BindGPUVertexBuffers(rp, 0, &(SDL_GPUBufferBinding){.buffer = b->v}, 1);
     SDL_BindGPUIndexBuffer(rp, &(SDL_GPUBufferBinding){.buffer = b->i},
                            SDL_GPU_INDEXELEMENTSIZE_32BIT);
-    SDL_DrawGPUIndexedPrimitives(rp, b->ni, 1, 0, 0, 0);
+    SDL_DrawGPUIndexedPrimitives(rp, b->ni - first, 1, first, 0, 0);
 }
 
 static void vec4_of(float *o, const float *v) { memcpy(o, v, 3 * sizeof *o); }
 
-/* 1, for a 3D view: the map's surfaces and the sprites with the camera and a depth buffer
-   into t3_lit and t3_mat, then the UI flat over them (hd2d.c's s3d_render). */
+/* OpenGL's clip space, z -w..w, to SDL_GPU's, z 0..w, with y the other way
+   up. (Our y down becomes its y up; the light's y up becomes y down, which
+   keeps the shadow map's rows as OpenGL has them.) */
+static void clip_of(float *o, const float *in)
+{
+    for (int c = 0; c < 4; c++) {
+        const float *m = &in[c * 4];
+        o[c * 4 + 0] = m[0];
+        o[c * 4 + 1] = -m[1];
+        o[c * 4 + 2] = 0.5f * (m[2] + m[3]);
+        o[c * 4 + 3] = m[3];
+    }
+}
+
+/* The key light's shadow map: what stands up (walls, roofs, sprites). */
+static int draw_shadow(SDL_GPUCommandBuffer *cmd, const float *light_mvp)
+{
+    const SDL_GPUDepthStencilTargetInfo dt = {
+        .texture = g.t_shadow, .clear_depth = 1.0f, .load_op = SDL_GPU_LOADOP_CLEAR,
+        .store_op = SDL_GPU_STOREOP_STORE, .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE,
+        .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE, .cycle = true};
+    SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cmd, NULL, 0, &dt);
+    if (!rp)
+        return -1;
+    float m[2][16];   /* scene3d.vert's; its second goes unused here */
+    memcpy(m[0], light_mvp, sizeof m[0]);
+    memcpy(m[1], light_mvp, sizeof m[1]);
+    SDL_BindGPUGraphicsPipeline(rp, g.p_shadow3d);
+    SDL_BindGPUFragmentSamplers(rp, 0, &(SDL_GPUTextureSamplerBinding){g.t_vram, g.nearest}, 1);
+    SDL_PushGPUVertexUniformData(cmd, 0, m, sizeof m);
+    mesh_draw(rp, &g.map, (Uint32)g.scene.map->ni_floor);
+    mesh_draw(rp, &g.sprites, 0);
+    SDL_EndGPURenderPass(rp);
+    return 0;
+}
+
+/* 1, for a 3D view: the shadow map, then the map's surfaces and the sprites
+   with the camera and a depth buffer into t3_lit and t3_mat, then the UI flat
+   over them (hd2d.c's s3d_render). */
 static int draw_scene(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
 {
     const hd2d_scene *s = &g.scene;
-    /* OpenGL's clip space, y down, z -w..w, to SDL_GPU's: y up, z 0..w. */
-    float mvp[16];
-    for (int c = 0; c < 4; c++) {
-        const float *m = &s->mvp[c * 4];
-        mvp[c * 4 + 0] = m[0];
-        mvp[c * 4 + 1] = -m[1];
-        mvp[c * 4 + 2] = 0.5f * (m[2] + m[3]);
-        mvp[c * 4 + 3] = m[3];
-    }
+    float mvp[2][16];   /* the camera's, the light's */
+    clip_of(mvp[0], s->mvp);
+    clip_of(mvp[1], s->light_mvp);
+    if (draw_shadow(cmd, mvp[1]))
+        return -1;
     scene3d_params sp = {.cam = {(float)s->sc->camera_x, (float)s->sc->camera_y}};
     vec4_of(sp.light, s->light);
     vec4_of(sp.key, s->key);
     vec4_of(sp.ambient, s->ambient);
     vec4_of(sp.eye, s->eye);
     vec4_of(sp.misc, s->misc);
+    sp.misc[3] = 1.0f / S3D_SHADOW_SIZE;
     memcpy(sp.fog, s->fog, sizeof sp.fog);
     memcpy(sp.depth, s->depth, sizeof sp.depth);
 
@@ -808,14 +870,14 @@ static int draw_scene(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
     SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cmd, ct, 2, &dt);
     if (!rp)
         return -1;
-    const SDL_GPUTextureSamplerBinding tex[3] = {{g.t_vram, g.nearest}, {g.t_cgram, g.nearest},
-                                                 {g.t_emit[0], g.linear}};
+    const SDL_GPUTextureSamplerBinding tex[4] = {{g.t_vram, g.nearest}, {g.t_cgram, g.nearest},
+                                                 {g.t_emit[0], g.linear}, {g.t_shadow, g.compare}};
     SDL_BindGPUGraphicsPipeline(rp, g.p_scene3d);
-    SDL_BindGPUFragmentSamplers(rp, 0, tex, 3);
+    SDL_BindGPUFragmentSamplers(rp, 0, tex, 4);
     SDL_PushGPUVertexUniformData(cmd, 0, mvp, sizeof mvp);
     SDL_PushGPUFragmentUniformData(cmd, 0, &sp, sizeof sp);
-    mesh_draw(rp, &g.map);
-    mesh_draw(rp, &g.sprites);
+    mesh_draw(rp, &g.map, 0);
+    mesh_draw(rp, &g.sprites, 0);
     SDL_EndGPURenderPass(rp);
 
     for (int k = 0; k < 2; k++) {
