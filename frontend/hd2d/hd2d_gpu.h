@@ -54,6 +54,10 @@ int hd2d_gpu_begin(const hd2d_source *s, int capture, int *w, int *h);
 /* Between begin and end: the frame's command buffer, no pass open, and the
    texture the picture is in, of hd2d_gpu_format. */
 void hd2d_gpu_target(SDL_GPUCommandBuffer **cmd, SDL_GPUTexture **target);
+/* Between begin and end: n vertices of triangles (SDL_RenderGeometry's, no
+   texture), in output pixels from the top left, blended over what is there.
+   The touch controls (touch_geometry). */
+void hd2d_gpu_triangles(const SDL_Vertex *v, int n);
 /* Submit and present. pixels: a captured frame's *w * *h * 4 bytes, B G R 0,
    else NULL. 0, or -1. */
 int hd2d_gpu_end(uint8_t *pixels);
@@ -61,7 +65,8 @@ int hd2d_gpu_end(uint8_t *pixels);
 SDL_GPUDevice *hd2d_gpu_device(void);
 SDL_GPUTextureFormat hd2d_gpu_format(void);
 
-/* Draw the frame offscreen and read it back: ow * oh * 4 bytes, B G R 0. */
-int hd2d_gpu_shot(const hd2d_source *s, int ow, int oh, uint8_t *out);
+/* Draw the frame offscreen, with n vertices of hd2d_gpu_triangles over it,
+   and read it back: ow * oh * 4 bytes, B G R 0. */
+int hd2d_gpu_shot(const hd2d_source *s, int ow, int oh, const SDL_Vertex *v, int n, uint8_t *out);
 
 #endif

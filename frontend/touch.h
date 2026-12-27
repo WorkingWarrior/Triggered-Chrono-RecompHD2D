@@ -19,8 +19,8 @@
  * save (touch.ini in SDL's pref dir, ct-recomp/touch) and leave.
  *
  * Drawing is procedural: the overlay is tessellated into triangles
- * (touch_geometry), drawn with SDL_RenderGeometry (touch_draw_sdl) or by
- * the GL drawer in touch_gl.h. */
+ * (touch_geometry), drawn with SDL_RenderGeometry (touch_draw_sdl), by
+ * the GL drawer in touch_gl.h or by hd2d_gpu_triangles (hd2d_gpu.h). */
 #ifndef CT_TOUCH_H
 #define CT_TOUCH_H
 

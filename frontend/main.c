@@ -559,7 +559,7 @@ static SDL_Window *win;
 static SDL_GLContext glctx;
 static int hd2d_mode, log_gpu, gl_es;   /* gl_es: the context is OpenGL ES (port: menu) */
 /* --hd2d-backend: HD-2D through SDL_GPU (hd2d_gpu.h, a prototype) instead of
-   OpenGL, the default. No touch overlay. */
+   OpenGL, the default. */
 static int gpu_mode;
 
 /* The PPU's behind G-buffer: only while the look uses it. */
@@ -781,8 +781,10 @@ static int write_shot(const char *path, const uint8_t *bgrx, const uint8_t *laye
     if (gpu_mode) {
         uint8_t *buf = malloc((size_t)shot_w * shot_h * 4);
         hd2d_set_scene(st ? scene_now() : NULL);
+        const SDL_Vertex *v;   /* port: with the touch overlay */
+        int n = touch_geometry_for(shot_w, shot_h, picture_rect(shot_w, shot_h), &v);
         ok = buf && !hd2d_gpu_shot(&(hd2d_source){bgrx, layers, behind, behind_layers, st}, shot_w,
-                                    shot_h, buf) &&
+                                    shot_h, v, n, buf) &&
              !png_write_bgrx(path, buf, shot_w, shot_h);
         free(buf);
     } else if (hd2d_mode) {
@@ -840,6 +842,11 @@ static void present_gpu(const hd2d_source *s)
     SDL_GPUCommandBuffer *cmd;
     SDL_GPUTexture *target;
     hd2d_gpu_target(&cmd, &target);
+    if (!menu && frontend_ready) {   /* port: the touch overlay, under the others */
+        const SDL_Vertex *v;
+        int n = touch_geometry(&v);
+        hd2d_gpu_triangles(v, n);
+    }
     menu_gpu_target(cmd, target);
     if (menu) {
         ui_draw(w, h);

@@ -119,9 +119,11 @@ also after a fallback because no Vulkan device could be opened.
   its text in both looks, and with OpenGL.
 - **Asset packs' art** ([ASSET-PACKS.md](ASSET-PACKS.md)) works as in OpenGL: tiles, sprites
   and poses in the 2D looks; tiles, poses and models, with their shadows, in the 3D ones; F5
-  and the menu's Packs tab change them while playing. Tried with synthetic packs on a
-  software renderer only so far.
-- **Not ported:** the touch overlay, `--log-gpu`.
+  and the menu's Packs tab change them while playing. Commit `c80c21e` works on
+  the RX 9070.
+- **The touch controls** ([USER-GUIDE.md](USER-GUIDE.md)) are drawn as with OpenGL, in the
+  window under the overlays, in edit mode and in screenshots.
+- **Not ported:** `--log-gpu`.
 
 The code is `frontend/hd2d/hd2d_gpu.c`; its shaders are in `frontend/hd2d/gpu_shaders/`.
 After changing one, run `tools/embed_spirv.py` (needs `glslangValidator`) and commit the

@@ -224,6 +224,11 @@ static struct {
         hd2d_mpart *part;
         int ntex, nparts;
     } m;
+    /* Triangles over the picture (hd2d_gpu_triangles), tri_cap vertices' room. */
+    SDL_GPUGraphicsPipeline *p_tri_window, *p_tri_shot;
+    SDL_GPUBuffer *b_tri;
+    SDL_GPUTransferBuffer *tri_up;
+    Uint32 tri_cap;
     SDL_GPUTexture *t_text;   /* HD text, text_w x text_h */
     int text_w, text_h;
     unsigned text_gen;        /* hd2d_frame's, of what is in it */
@@ -321,6 +326,44 @@ static SDL_GPUSampler *make_sampler(SDL_GPUFilter f, int compare, int wrap, int 
     return SDL_CreateGPUSampler(g.dev, &ci);
 }
 
+/* hd2d_gpu_triangles' pipelines, for the window and for screenshots. */
+static int make_overlay_pipelines(SDL_GPUTextureFormat swap)
+{
+    SDL_GPUShader *sh[2] = {
+        make_shader(spv_overlay_vert, sizeof spv_overlay_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 0,
+                    1),
+        make_shader(spv_overlay_frag, sizeof spv_overlay_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0,
+                    0)};
+    SDL_GPUColorTargetDescription ct = {
+        .format = swap,
+        .blend_state = {.enable_blend = true,
+                        .src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA,
+                        .dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+                        .color_blend_op = SDL_GPU_BLENDOP_ADD,
+                        .src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO,
+                        .dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE,
+                        .alpha_blend_op = SDL_GPU_BLENDOP_ADD}};
+    const SDL_GPUVertexBufferDescription vb = {.slot = 0, .pitch = sizeof(SDL_Vertex)};
+    const SDL_GPUVertexAttribute va[2] = {
+        {.location = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2,
+         .offset = offsetof(SDL_Vertex, position)},
+        {.location = 1, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,
+         .offset = offsetof(SDL_Vertex, color)}};
+    const SDL_GPUGraphicsPipelineCreateInfo ci = {
+        .vertex_shader = sh[0], .fragment_shader = sh[1],
+        .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
+        .vertex_input_state = {.vertex_buffer_descriptions = &vb, .num_vertex_buffers = 1,
+                               .vertex_attributes = va, .num_vertex_attributes = 2},
+        .target_info = {.color_target_descriptions = &ct, .num_color_targets = 1}};
+    if (sh[0] && sh[1]) {
+        g.p_tri_window = SDL_CreateGPUGraphicsPipeline(g.dev, &ci);
+        ct.format = SHOT_FORMAT;
+        g.p_tri_shot = g.p_tri_window ? SDL_CreateGPUGraphicsPipeline(g.dev, &ci) : NULL;
+    }
+    release_shaders(sh, 2);
+    return g.p_tri_shot ? 0 : -1;
+}
+
 static int make_pipelines(void)
 {
     SDL_GPUShader *vs = make_shader(spv_fullscreen_vert, sizeof spv_fullscreen_vert,
@@ -358,7 +401,7 @@ static int make_pipelines(void)
     /* The pipelines keep what they need. */
     SDL_GPUShader *made[] = {vs, emit, gauss, layers, coc, dofblur, bright, present};
     release_shaders(made, sizeof made / sizeof *made);
-    return g.p_shot_mix ? 0 : -1;
+    return g.p_shot_mix ? make_overlay_pipelines(swap) : -1;
 }
 
 /* The 3D diorama's pipelines and fixed-size textures. */
@@ -808,6 +851,17 @@ static int targets_resize(int pw, int ph)
     return 0;
 }
 
+static void triangles_free(void)
+{
+    if (g.b_tri)
+        SDL_ReleaseGPUBuffer(g.dev, g.b_tri);
+    if (g.tri_up)
+        SDL_ReleaseGPUTransferBuffer(g.dev, g.tri_up);
+    g.b_tri = NULL;
+    g.tri_up = NULL;
+    g.tri_cap = 0;
+}
+
 void hd2d_gpu_shutdown(void)
 {
     if (g.dev) {
@@ -866,6 +920,9 @@ void hd2d_gpu_shutdown(void)
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_shot);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_window_mix);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_shot_mix);
+        SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_tri_window);
+        SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_tri_shot);
+        triangles_free();
         if (g.win)
             SDL_ReleaseWindowFromGPUDevice(g.dev, g.win);
         SDL_DestroyGPUDevice(g.dev);
@@ -1868,6 +1925,59 @@ void hd2d_gpu_target(SDL_GPUCommandBuffer **cmd, SDL_GPUTexture **target)
     *target = !g.cmd ? NULL : g.t_cap ? g.t_cap : g.swap;
 }
 
+/* hd2d_gpu_triangles into t, w x h. 0, or -1 with nothing drawn. */
+static int triangles(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL_GPUTexture *t,
+                     int w, int h, const SDL_Vertex *v, int n)
+{
+    if (n < 3)
+        return 0;
+    const Uint32 size = (Uint32)n * sizeof *v;
+    if ((Uint32)n > g.tri_cap) {
+        triangles_free();
+        const Uint32 cap = (Uint32)n + (Uint32)n / 2;   /* (it changes as fingers press) */
+        const SDL_GPUTransferBufferCreateInfo ci = {.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+                                                    .size = cap * sizeof *v};
+        g.b_tri = make_buffer(SDL_GPU_BUFFERUSAGE_VERTEX, ci.size);
+        g.tri_up = g.b_tri ? SDL_CreateGPUTransferBuffer(g.dev, &ci) : NULL;
+        if (!g.tri_up) {
+            triangles_free();
+            return -1;
+        }
+        g.tri_cap = cap;
+    }
+    /* Cycled: frames still being drawn keep what they were given. */
+    void *p = SDL_MapGPUTransferBuffer(g.dev, g.tri_up, true);
+    if (!p)
+        return -1;
+    memcpy(p, v, size);
+    SDL_UnmapGPUTransferBuffer(g.dev, g.tri_up);
+    SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
+    if (!cp)
+        return -1;
+    SDL_UploadToGPUBuffer(cp, &(SDL_GPUTransferBufferLocation){.transfer_buffer = g.tri_up},
+                          &(SDL_GPUBufferRegion){.buffer = g.b_tri, .size = size}, true);
+    SDL_EndGPUCopyPass(cp);
+    const SDL_GPUColorTargetInfo ct = {.texture = t, .load_op = SDL_GPU_LOADOP_LOAD,
+                                       .store_op = SDL_GPU_STOREOP_STORE};
+    SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cmd, &ct, 1, NULL);
+    if (!rp)
+        return -1;
+    const float out[4] = {(float)w, (float)h};
+    SDL_BindGPUGraphicsPipeline(rp, pipe);
+    SDL_BindGPUVertexBuffers(rp, 0, &(SDL_GPUBufferBinding){.buffer = g.b_tri}, 1);
+    SDL_PushGPUVertexUniformData(cmd, 0, out, sizeof out);
+    SDL_DrawGPUPrimitives(rp, (Uint32)n, 1, 0, 0);
+    SDL_EndGPURenderPass(rp);
+    return 0;
+}
+
+void hd2d_gpu_triangles(const SDL_Vertex *v, int n)
+{
+    if (g.cmd && triangles(g.cmd, g.p_tri_window, g.t_cap ? g.t_cap : g.swap, (int)g.w, (int)g.h,
+                           v, n))
+        fail("cannot draw the touch controls");
+}
+
 static void download(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *t, SDL_GPUTransferBuffer *b,
                      Uint32 w, Uint32 h)
 {
@@ -1935,7 +2045,7 @@ int hd2d_gpu_end(uint8_t *pixels)
     return r;
 }
 
-int hd2d_gpu_shot(const hd2d_source *s, int ow, int oh, uint8_t *out)
+int hd2d_gpu_shot(const hd2d_source *s, int ow, int oh, const SDL_Vertex *v, int n, uint8_t *out)
 {
     if (!g.dev || ow < 8 || oh < 8)
         return -1;
@@ -1948,7 +2058,8 @@ int hd2d_gpu_shot(const hd2d_source *s, int ow, int oh, uint8_t *out)
     if (cmd) {
         hd2d_frame f;
         const float mix = frame_begin(s, ow, oh, 1, &f);
-        int bad = record(cmd, g.p_shot, g.p_shot_mix, t, s, &f, mix);
+        int bad = record(cmd, g.p_shot, g.p_shot_mix, t, s, &f, mix) ||
+                  triangles(cmd, g.p_tri_shot, t, ow, oh, v, n);
         if (bad) {
             SDL_CancelGPUCommandBuffer(cmd);
         } else {

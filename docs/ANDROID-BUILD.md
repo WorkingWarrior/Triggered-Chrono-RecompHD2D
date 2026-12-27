@@ -54,7 +54,8 @@ controller, the same way those two combine with each other.
 
 The plain renderer draws the overlay with `SDL_RenderGeometry`. The HD-2D
 renderer draws it with a small separate GL drawer (`frontend/touch_gl.c`, with
-its own shader), after `hd2d_render` and before the swap. Every shape is
+its own shader), after `hd2d_render` and before the swap; its SDL_GPU backend
+draws the same triangles itself (`hd2d_gpu_triangles`). Every shape is
 generated in code, with no image files: circles, rounded rectangles, arrows,
 and letters from the 5x7 font in `frontend/hd2d/osd_font.h`.
 
