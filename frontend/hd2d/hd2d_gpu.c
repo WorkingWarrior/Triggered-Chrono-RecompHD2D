@@ -125,7 +125,7 @@ typedef struct {
     float grain, split, time, osd_alpha;
     Sint32 effects, debug;
     float bloom, side_dim;
-    float focus[4], dof[4], tilt[4], sharp[4];
+    float focus[4], dof[4], tilt[4], sharp[4], text_rect[4];
 } present_params;
 
 /* The 3D view's targets, and what the picture's passes need of the frame in
@@ -195,6 +195,10 @@ static struct {
     SDL_GPUTexture *t_cap;   /* a captured frame's */
     SDL_GPUTransferBuffer *cap_buf;
     int osd_w, osd_h;   /* the message, in units (osd_text.h) */
+    SDL_GPUTexture *t_text;   /* HD text, text_w x text_h */
+    int text_w, text_h;
+    unsigned text_gen;        /* hd2d_frame's, of what is in it */
+    int text_ok;
     int vsync, failed;
     long shown, skipped;
     char desc[256];
@@ -288,7 +292,7 @@ static int make_pipelines(void)
     SDL_GPUShader *gauss = make_shader(spv_gauss_frag, sizeof spv_gauss_frag,
                                        SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
     SDL_GPUShader *present = make_shader(spv_present_frag, sizeof spv_present_frag,
-                                         SDL_GPU_SHADERSTAGE_FRAGMENT, 11, 1);
+                                         SDL_GPU_SHADERSTAGE_FRAGMENT, 12, 1);
     SDL_GPUShader *coc = make_shader(spv_coc_frag, sizeof spv_coc_frag,
                                      SDL_GPU_SHADERSTAGE_FRAGMENT, 4, 1);
     SDL_GPUShader *dofblur = make_shader(spv_dofblur_frag, sizeof spv_dofblur_frag,
@@ -575,6 +579,8 @@ void hd2d_gpu_shutdown(void)
                                g.t_emit[1]};
         for (size_t k = 0; k < sizeof t / sizeof *t; k++)
             SDL_ReleaseGPUTexture(g.dev, t[k]);
+        if (g.t_text)
+            SDL_ReleaseGPUTexture(g.dev, g.t_text);
         targets_free();
         scene3d_targets_free();
         SDL_ReleaseGPUTexture(g.dev, g.t_vram);
@@ -671,6 +677,39 @@ static void osd_upload(SDL_GPUCopyPass *cp, const char *text)
     }
     SDL_ReleaseGPUTransferBuffer(g.dev, b);   /* freed once the copy is done */
     free(mask);
+}
+
+/* The HD text's pixels, when they are other ones than g.t_text holds. */
+static void text_upload(SDL_GPUCopyPass *cp, const hd2d_frame *f)
+{
+    if (g.text_ok && g.text_gen == f->text_gen)
+        return;
+    g.text_ok = 0;
+    if (g.t_text && (g.text_w != f->text_w || g.text_h != f->text_h)) {
+        SDL_ReleaseGPUTexture(g.dev, g.t_text);
+        g.t_text = NULL;
+    }
+    if (!g.t_text)
+        g.t_text = make_tex(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                            f->text_w, f->text_h);
+    const size_t size = (size_t)f->text_w * (size_t)f->text_h * 4;
+    const SDL_GPUTransferBufferCreateInfo info = {.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+                                                  .size = (Uint32)size};
+    SDL_GPUTransferBuffer *b = g.t_text ? SDL_CreateGPUTransferBuffer(g.dev, &info) : NULL;
+    void *p = b ? SDL_MapGPUTransferBuffer(g.dev, b, false) : NULL;
+    if (p) {
+        memcpy(p, f->text, size);
+        SDL_UnmapGPUTransferBuffer(g.dev, b);
+        copy_to(cp, b, 0, g.t_text, f->text_w, f->text_h);
+        g.text_w = f->text_w;
+        g.text_h = f->text_h;
+        g.text_gen = f->text_gen;
+        g.text_ok = 1;
+    } else {
+        fprintf(stderr, "hd2d_gpu: no memory for the HD text: %s\n", SDL_GetError());
+    }
+    if (b)
+        SDL_ReleaseGPUTransferBuffer(g.dev, b);   /* freed once the copy is done */
 }
 
 static int draw(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe,
@@ -1283,11 +1322,14 @@ static int picture(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL
     /* (sharpening works on the output's pixels: not for a screenshot of another size) */
     if (is3d && f->pw == g.v.pic_w && f->ph == g.v.pic_h)
         memcpy(pp.sharp, g.v.sharp, sizeof g.v.sharp);
+    const int text = f->text && g.text_ok;
+    if (text)
+        memcpy(pp.text_rect, f->text_rect, sizeof pp.text_rect);
     SDL_GPUColorTargetInfo ct = {.texture = out,
                                  .load_op = mix < 1.0f ? SDL_GPU_LOADOP_LOAD
                                                        : SDL_GPU_LOADOP_DONT_CARE,
                                  .store_op = SDL_GPU_STOREOP_STORE};
-    SDL_GPUTextureSamplerBinding pic[11] = {{g.p.lit, g.linear}, {g.p.mat, g.nearest},
+    SDL_GPUTextureSamplerBinding pic[12] = {{g.p.lit, g.linear}, {g.p.mat, g.nearest},
                                            {g.t_color, g.nearest},
                                            {g.t_osd ? g.t_osd : g.t_mat, g.nearest},
                                            {g.t_quarter[0], g.linear},
@@ -1295,9 +1337,10 @@ static int picture(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL
                                                                   : g.t_eighth[0], g.linear},
                                            {g.p.back, g.linear}, {g.t_half[0], g.linear},
                                            {g.t_fgh[0], g.linear}, {g.t_soft[0], g.linear},
-                                           {ao_tex(), g.nearest}};
+                                           {ao_tex(), g.nearest},
+                                           {text ? g.t_text : g.t_mat, g.linear}};
     g.mix = mix;
-    return draw(cmd, pipe, &ct, 1, pic, 11, &pp, sizeof pp);
+    return draw(cmd, pipe, &ct, 1, pic, 12, &pp, sizeof pp);
 }
 
 /* Record the whole frame, into out; mix: how much of it is the 3D view; pipe
@@ -1336,6 +1379,8 @@ static int record(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe,
     copy_to(cp, g.upload, behind_at + FRAME_BYTES, g.t_blayer, SCHED_WIDTH, SCHED_HEIGHT);
     if (f->osd_text)
         osd_upload(cp, f->osd_text);
+    if (f->text)
+        text_upload(cp, f);
     int bad = 0;
     if (g.draw3d) {
         copy_to(cp, g.upload, VRAM_AT, g.t_vram, 256, 128);
@@ -1443,6 +1488,7 @@ int hd2d_gpu_begin(const hd2d_source *s, int capture, int *w, int *h)
         record(cmd, g.p_window, g.p_window_mix, g.t_cap ? g.t_cap : g.swap, s, &f, mix)) {
         fail("cannot draw the frame");
         g.v.ok = 0;
+        g.text_ok = 0;
         SDL_SubmitGPUCommandBuffer(cmd);   /* (one with a swapchain texture can't be cancelled) */
         capture_free();
         return -1;
@@ -1518,6 +1564,7 @@ int hd2d_gpu_end(uint8_t *pixels)
     if (r) {
         fail("cannot submit the frame");
         g.v.ok = 0;
+        g.text_ok = 0;
     } else {
         g.shown++;
     }
@@ -1549,6 +1596,7 @@ int hd2d_gpu_shot(const hd2d_source *s, int ow, int oh, uint8_t *out)
     if (r) {
         fprintf(stderr, "hd2d_gpu: screenshot: %s\n", SDL_GetError());
         g.v.ok = 0;
+        g.text_ok = 0;
     }
     if (g.have_kept) {
         scene3d_targets_free();

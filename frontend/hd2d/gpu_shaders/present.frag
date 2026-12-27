@@ -4,7 +4,7 @@
 // SDL_GPU backend (hd2d_gpu.c), pass 4, at the output size: upscale.frag's
 // sharp bilinear upscale with the tilt, and final.frag's depth of field,
 // bloom, side fill, grade, vignette, grain, message and debug views. The UI
-// is put back sharp and ungraded. Not ported yet: HD text.
+// is put back sharp and ungraded, and HD text goes over it.
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "sharp.glsl"
@@ -21,6 +21,7 @@ layout(set = 2, binding = 7) uniform sampler2D uDof;       // linear, half size:
 layout(set = 2, binding = 8) uniform sampler2D uFgDof;     // linear, half size: the foreground blurred
 layout(set = 2, binding = 9) uniform sampler2D uSoft;      // linear, eighth size: soft copy for the sides
 layout(set = 2, binding = 10) uniform sampler2D uAoTex;    // ao.glsl
+layout(set = 2, binding = 11) uniform sampler2D uText;     // linear, premultiplied
 layout(std140, set = 3, binding = 0) uniform Params {
     vec4 uRect;       // picture rectangle in output pixels: x, y, w, h (top-left origin)
     vec4 uOsdRect;    // the message's
@@ -34,6 +35,7 @@ layout(std140, set = 3, binding = 0) uniform Params {
     vec4 uDof3;
     vec4 uTilt;       // planes.glsl; w: ambient occlusion (0: off)
     vec4 uSharp;      // sharpen.glsl: mode, amount
+    vec4 uTextRect;   // the HD text's; w 0: none
 };
 
 layout(location = 0) out vec4 oColor;
@@ -147,6 +149,13 @@ void main()
 {
     vec2 fc = gl_FragCoord.xy;
     vec3 c = shade(fc);
+    if (uTextRect.w > 0.0) {
+        vec2 o = (fc - uTextRect.xy) / uTextRect.zw;
+        if (all(greaterThanEqual(o, vec2(0.0))) && all(lessThan(o, vec2(1.0)))) {
+            vec4 t = texture(uText, o);
+            c = c * (1.0 - t.a) + t.rgb;
+        }
+    }
     if (uOsdAlpha > 0.0) {   // white text on a dimmed box, fading out
         vec2 o = (fc - uOsdRect.xy) / uOsdRect.zw;
         if (all(greaterThanEqual(o, vec2(0.0))) && all(lessThan(o, vec2(1.0)))) {

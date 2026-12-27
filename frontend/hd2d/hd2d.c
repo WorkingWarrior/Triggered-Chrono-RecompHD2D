@@ -845,6 +845,15 @@ void hd2d_set_text_overlay(const uint8_t *rgba, int w, int h, float x, float y, 
     text_ov.gen = gen;
 }
 
+/* Where it goes in the output, for the picture at px, py, pw x ph. */
+static void text_rect(int px, int py, int pw, int ph, float r[4])
+{
+    r[0] = px + text_ov.x * pw / SCHED_WIDTH;
+    r[1] = py + text_ov.y * ph / SCHED_HEIGHT;
+    r[2] = text_ov.cw * pw / SCHED_WIDTH;
+    r[3] = text_ov.ch * ph / SCHED_HEIGHT;
+}
+
 static void text_upload(void)
 {
     if (!text_ov.rgba || (g.t_text && g.text_gen == text_ov.gen))
@@ -1503,9 +1512,9 @@ static void post(const settings *s, int px, int py, int pw, int ph, int ow, int 
         int on = text_ov.rgba && g.t_text && !debug_view;
         p_glUniform1i(U(pf, "uText"), 15);
         bind_tex(15, on ? g.t_text : g.t_mat);
-        p_glUniform4f(U(pf, "uTextRect"), px + text_ov.x * pw / SCHED_WIDTH,
-                      py + text_ov.y * ph / SCHED_HEIGHT, text_ov.cw * pw / SCHED_WIDTH,
-                      text_ov.ch * ph / SCHED_HEIGHT);
+        float r[4];
+        text_rect(px, py, pw, ph, r);
+        p_glUniform4f(U(pf, "uTextRect"), r[0], r[1], r[2], r[3]);
         p_glUniform1i(U(pf, "uTextOn"), on);
     }
     p_glUniform1i(U(pf, "uDof"), 3);
@@ -2734,6 +2743,13 @@ void hd2d_frame_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_pp
         f->osd_alpha = g.osd_frames < 20 ? g.osd_frames / 20.0f : 1.0f;
         if (!offscreen)
             g.osd_frames--;
+    }
+    if (text_ov.rgba && !debug_view) {
+        f->text = text_ov.rgba;
+        f->text_w = text_ov.w;
+        f->text_h = text_ov.h;
+        f->text_gen = text_ov.gen;
+        text_rect(f->px, f->py, f->pw, f->ph, f->text_rect);
     }
 }
 

@@ -457,8 +457,9 @@ them. The text keeps the game's colors and fades with the screen. A character yo
 doesn't have (the game's music note or heart, say) is drawn by the console as before.
 `hd_font=none` (or deleting the line) turns HD text off.
 
-HD text needs the GL renderer: without `--hd2d` the game switches to it with the original
-look, as for asset packs; with `--no-hd2d` there is no HD text. It follows the game
+HD text needs the GL renderer or SDL_GPU (`--hd2d-backend sdlgpu`): without `--hd2d` the
+game switches to the GL one with the original look, as for asset packs; with `--no-hd2d`
+there is no HD text. It follows the game
 module (with `--interp-only` there is none). Menus, battle messages and the name entry
 still use the console's font: only the dialogue boxes are done so far.
 | F5 | Reload the asset packs (after editing their pictures or models) |

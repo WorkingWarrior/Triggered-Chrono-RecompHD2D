@@ -442,11 +442,22 @@ static char *pack_dir(const char *game_id, const char *name)
 /* port: HD text (hdtext.h): settings.ini hd_font=PATH (a name without a
    slash: the fonts/ folder in the data folder), --hd-font PATH. The
    picture with the console's glyphs taken out, and the overlay, are made
-   once a frame (hdtext_frame_now) and drawn by present_hd2d and the
+   once a frame (hdtext_frame_now) and drawn by present_now and the
    screenshots. */
 static char hd_font[4096];
 static int hd_font_given, hd_text_size = 100, hd_text_style;
 static hdtext_result hd_text_now;
+
+/* A state loaded since (a quick load, rewind): the text was the old
+   picture's, and the new one shows the console's glyphs until its first
+   frame ends. */
+static void hd_text_check(void)
+{
+    if (hd_text_now.bgrx && !sched_prov()) {
+        memset(&hd_text_now, 0, sizeof hd_text_now);
+        hd2d_set_text_overlay(NULL, 0, 0, 0, 0, 0, 0, 0);
+    }
+}
 
 static void hd_font_path(const char *game_id, const char *name, char *out, size_t n)
 {
@@ -2559,9 +2570,11 @@ static void choose_pacing(void)
 /* port: draw this frame (also while paused: QOL). */
 static void present_now(void)
 {
+    hd_text_check();
     if (gpu_mode)
-        present_gpu(&(hd2d_source){sched_frame(), sched_layers(), sched_behind(),
-                                   sched_behind_layers(), sched_ppu_state_get()});
+        present_gpu(&(hd2d_source){hd_text_now.bgrx ? hd_text_now.bgrx : sched_frame(),
+                                   hd_text_now.layers ? hd_text_now.layers : sched_layers(),
+                                   sched_behind(), sched_behind_layers(), sched_ppu_state_get()});
     else if (hd2d_mode)
         present_hd2d();
     else
@@ -3343,7 +3356,10 @@ static int qol_shot(const char *path)
     SDL_GetWindowSizeInPixels(win, &w, &h);
     int sw = shot_w, sh = shot_h;
     shot_w = w, shot_h = h;
-    int ok = write_shot(path, sched_frame(), sched_layers(), sched_behind(),
+    hd_text_check();
+    /* port: with HD text, the picture without the console's glyphs, as presented */
+    int ok = write_shot(path, hd_text_now.bgrx ? hd_text_now.bgrx : sched_frame(),
+                        hd_text_now.layers ? hd_text_now.layers : sched_layers(), sched_behind(),
                         sched_behind_layers(), sched_ppu_state_get());
     shot_w = sw, shot_h = sh;
     return ok ? 0 : -1;
@@ -3641,11 +3657,11 @@ int main(int argc, char **argv)
             hd2d_mode = 0;
         /* port: asset packs replace art in the GL renderer: with packs and
            the plain look, draw through it with the original look. */
-        /* port: HD text needs the GL renderer too */
+        /* port: HD text needs one of the HD-2D renderers too */
         if (hd_font[0] && strcmp(hd_font, "none")) {
-            if (no_hd2d || gpu_mode)
-                fprintf(stderr, "ct_sdl: %s: no HD text (it needs the GL renderer)\n",
-                        gpu_mode ? "SDL_GPU" : "--no-hd2d");
+            if (no_hd2d)
+                fprintf(stderr, "ct_sdl: --no-hd2d: no HD text (it needs the GL renderer or "
+                                "SDL_GPU)\n");
             else if (!hd_font_load(game_id) && !hd2d_mode) {
                 hd2d_mode = 1;
                 if (!preset_given) {

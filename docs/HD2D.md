@@ -108,9 +108,13 @@ also after a fallback because no Vulkan device could be opened.
   the shimmer changed samples of the sea and none of the land by more than 5/255, together
   with the clouds; 515 frames, none skipped; the location afterwards as before. Commit
   `cd372b0` there: the entrance marks show on the real world map in both looks with
-  `marks=1`, and don't by default.
-- **Not ported:** asset packs' art, HD text, the touch
-  overlay, `--log-gpu`.
+  `marks=1`, and don't by default. Commit `3121e95` there: the crossfade out of the 2D view
+  on the real Leene Square shows the 2D picture, the mix and then 3D alone; to the game's 2D
+  menu and back works in both looks; 260 frames each, none skipped. A battle and a resize in
+  the middle of a crossfade weren't tried.
+- **HD text** ([below](#hd-text)) works as in OpenGL, in the 2D and the 3D looks, and in
+  screenshots.
+- **Not ported:** asset packs' art, the touch overlay, `--log-gpu`.
 
 The code is `frontend/hd2d/hd2d_gpu.c`; its shaders are in `frontend/hd2d/gpu_shaders/`.
 After changing one, run `tools/embed_spirv.py` (needs `glslangValidator`) and commit the
@@ -618,8 +622,8 @@ the format and the cost are in [ASSET-PACKS.md](ASSET-PACKS.md).
 ## HD text
 
 With a font set (`hd_font=`, `--hd-font`; [USER-GUIDE.md](USER-GUIDE.md#hd-text)), the
-final pass (`shaders/final.frag`, also the 3D looks') draws one more picture over
-everything but the on-screen message: the text boxes' text, rasterized on the CPU with
+final pass (`shaders/final.frag`, also the 3D looks'; SDL_GPU's `present.frag`) draws one
+more picture over everything but the on-screen message: the text boxes' text, rasterized on the CPU with
 stb_truetype at the screen's scale (`frontend/hdtext.c`, `hd2d_set_text_overlay`),
 uploaded only when it changes, premultiplied and linearly filtered. The console's glyph
 pixels are taken out of the source picture before the upscale, so the lighting and the

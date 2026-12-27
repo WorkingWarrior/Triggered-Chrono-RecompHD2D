@@ -31,6 +31,12 @@ typedef struct {
     float time;                       /* the grain's seed, 0..1 */
     float osd_alpha;                  /* 0: no message */
     const char *osd_text;             /* a new message's text, else NULL */
+    /* HD text (hd2d_set_text_overlay): text_w x text_h texels, RGBA8,
+       premultiplied, NULL: none. Over output pixels text_rect (x, y, w, h). */
+    const uint8_t *text;
+    int text_w, text_h;
+    unsigned text_gen;                /* another number: other pixels */
+    float text_rect[4];
 } hd2d_frame;
 
 /* Once per rendered frame; offscreen as hd2d_render's. */
