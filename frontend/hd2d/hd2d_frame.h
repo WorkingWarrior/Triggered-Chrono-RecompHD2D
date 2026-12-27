@@ -38,6 +38,8 @@ void hd2d_frame_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_pp
 
 /* The key light's shadow map, texels a side. */
 #define S3D_SHADOW_SIZE 1024
+/* The most rows the world map's overlay can have, of CT_SCENE_WORLD_STRIDE tiles. */
+#define S3D_OVERLAY_ROWS 128
 
 /* The 3D diorama's view of the scene (hd2d_set_scene) for the frame f. */
 typedef struct {
@@ -45,6 +47,10 @@ typedef struct {
     const s3d_mesh *map;
     unsigned map_serial;              /* another number: another mesh */
     const s3d_mesh *sprites;          /* this frame's, standing on the map (NULL: out of memory) */
+    int sprites_ni;                   /* its indices; those after are the world map's overlay plane */
+    int cloud_ni;                     /* that plane's (clouds): 0: none this frame */
+    float overlay[4];                 /* the overlay's scroll and size, px (scene3d.frag's uOverlay) */
+    float cloud[3], cloud_clear[2];   /* and its uCloud, uCloudClear */
     int n_copies;                     /* the map is drawn at these offsets (x, z): one, or a */
     float copies[9][2];               /* wrapping world map's neighbours the view reaches */
     const uint8_t *normals;           /* the world map's ground: normals_w x normals_h RGBA8, */

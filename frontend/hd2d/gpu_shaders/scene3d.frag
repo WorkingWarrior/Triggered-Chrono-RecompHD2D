@@ -4,13 +4,13 @@
 // SDL_GPU backend (hd2d_gpu.c): shaders/scene3d.frag ported for a field
 // map's floors, walls, roofs and sprites, and for the world map's ground
 // (S3D_N_TERRAIN: its normal comes from the height map), still water
-// (S3D_N_WATER) and sprites. Each quad names an 8x8 tile in VRAM
+// (S3D_N_WATER), sprites, and its overlay layer (clouds): a plane blended over
+// them, and the soft shadows it casts. Each quad names an 8x8 tile in VRAM
 // (scene3d.h's packing), decoded here from the console's VRAM and CGRAM.
 // Color 0 is transparent (discarded, so it hides nothing) except on the back
 // layer's floor, where it is the backdrop. Lit relative to the sunlit floor, which keeps its colors, with
 // the key light's shadow map, the point-light map and haze. Not ported yet:
-// the world map's clouds, their shadows, the water's shimmer and the entrance
-// marks; asset packs.
+// the water's shimmer and the entrance marks; asset packs.
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
@@ -20,15 +20,19 @@ layout(set = 2, binding = 1) uniform sampler2D uCgram;      // 256 x 1, RGB
 layout(set = 2, binding = 2) uniform sampler2D uLightMap;   // point lights, in the console's screen space
 layout(set = 2, binding = 3) uniform sampler2DShadow uShadowMap;
 layout(set = 2, binding = 4) uniform sampler2D uWorldNrm;   // the world map: a normal per tile corner, wrapping
+layout(set = 2, binding = 5) uniform sampler2D uOverlayMap; // the overlay's tilemap words: r low, g high byte
 layout(std140, set = 3, binding = 0) uniform Params {
     vec4 uLightDir;   // towards the key light
     vec4 uKey;
     vec4 uAmbient;
     vec4 uEye;
-    vec4 uCam;        // xy: the game's camera, map px at the screen's top-left; z: 1 on the world map
+    vec4 uCam;        // xy: the game's camera, map px at the screen's top-left; z: 1 on the world map; w: 1 for the overlay plane
     vec4 uFog;        // rgb, amount
     vec4 uDepth;      // focus distance, depth range, brightness, shadow amount
     vec4 uMisc;       // point lights, haze start, haze end, shadow texel
+    vec4 uOverlay;    // the overlay: scroll, size, px
+    vec4 uCloud;      // its height, opacity, shadow amount (0: none)
+    vec4 uCloudClear; // xy: where it thins out (over the player); z: its tiles' VRAM address
 };
 
 layout(location = 0) in vec2 vUV;
@@ -57,8 +61,35 @@ float shadowAt(vec3 n, vec3 L)
     return v * 0.25;
 }
 
+// The overlay's color at p (map px), 2 bpp; a = 0: nothing there.
+vec4 overlayTexel(vec2 p)
+{
+    vec2 q = mod(p + uOverlay.xy, uOverlay.zw);
+    ivec2 t = ivec2(floor(q / 8.0));
+    uvec2 b = uvec2(texelFetch(uOverlayMap, t, 0).rg * 255.0 + 0.5);
+    uint e = b.x | b.y << 8;
+    uint tile = ((uint(uCloudClear.z) + (e & 0x3FFu) * 8u) & 0x7FFFu) | (1u << 18u);
+    vec2 uv = q - vec2(t) * 8.0;
+    if ((e & 0x4000u) != 0u)
+        uv.x = 8.0 - uv.x;
+    if ((e & 0x8000u) != 0u)
+        uv.y = 8.0 - uv.y;
+    int c = tileColor(tile, uv);
+    return c == 0 ? vec4(0.0) : vec4(texelFetch(uCgram, ivec2(int((e >> 10u) & 7u) * 4 + c, 0), 0).rgb, 1.0);
+}
+
 void main()
 {
+    if (uCam.w > 0.5) {   // the overlay plane: blended over (alpha: its opacity)
+        vec4 o = overlayTexel(vWorld.xz);
+        if (o.a < 0.5)
+            discard;
+        vec3 l = mix(o.rgb, uFog.rgb, uFog.a * 0.5 * smoothstep(uMisc.y, uMisc.z, length(vWorld - uEye.xyz)));
+        float a = uCloud.y * mix(0.25, 1.0, smoothstep(24.0, 72.0, distance(vWorld.xz, uCloudClear.xy)));
+        oLit = vec4(l * uDepth.z, a);
+        oMat = vec4(0.0, 0.0, 2.0 / 8.0, a);
+        return;
+    }
     bool obj = (vTile & (1u << 19)) != 0u;
     int ni = int((vTile >> 20u) & 7u);
     int c = tileColor(vTile, vUV);
@@ -78,6 +109,11 @@ void main()
                                  0.0).rgb * 2.0 - 1.0);
     vec3 L = normalize(uLightDir.xyz);
     float shade = 1.0 - uDepth.w * (1.0 - shadowAt(n, L));
+    if (uCloud.z > 0.0) {   // the clouds' shadows, soft: four taps where the sun's ray meets them
+        vec2 q = vWorld.xz + L.xz / max(L.y, 0.2) * (uCloud.x - vWorld.y);
+        shade *= 1.0 - uCloud.z * 0.25 * (overlayTexel(q + vec2(-4.0, -3.0)).a + overlayTexel(q + vec2(4.0, -3.0)).a +
+                                          overlayTexel(q + vec2(-3.0, 4.0)).a + overlayTexel(q + vec2(3.0, 4.0)).a);
+    }
     vec3 flat_ = uAmbient.rgb + uKey.rgb * max(L.y, 0.05);
     vec3 light = uAmbient.rgb * (ni == 0 || ni >= 6 ? 1.0 : 0.85) + uKey.rgb * max(dot(n, L), 0.0) * shade;
     vec3 rel = light / flat_;

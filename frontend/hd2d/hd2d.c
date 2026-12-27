@@ -2012,10 +2012,30 @@ static void s3d_draw(int raised_only, int prog)
     p_glBindVertexArray(g.vao);
 }
 
+/* The overlay plane's numbers in scene3d.frag; a: the scene effects' share. */
+typedef struct {
+    float overlay[4];   /* scroll, size, px */
+    float cloud[3];     /* height, opacity, shadow amount */
+    float clear[2];     /* where it thins out */
+} s3d_clouds;
+
+#define S3D_CLOUD_Y 110.0f
+static void s3d_cloud_look(const ct_scene *sc, const float *eye, const float *at, float a,
+                           s3d_clouds *c)
+{
+    /* where the line of sight to the point looked at crosses the
+       overlay: it thins out there, so it never hides the player */
+    float t = eye[1] > S3D_CLOUD_Y ? (eye[1] - S3D_CLOUD_Y) / (eye[1] - at[1]) : 0.0f;
+    *c = (s3d_clouds){
+        .overlay = {(float)sc->overlay_x, (float)sc->overlay_y, 8.0f * sc->overlay_w,
+                    8.0f * sc->overlay_h},
+        .cloud = {S3D_CLOUD_Y, sc->overlay_blend / 16.0f * 0.8f, cloud_ni ? 0.3f * a : 0.0f},
+        .clear = {eye[0] + (at[0] - eye[0]) * t, eye[2] + (at[2] - eye[2]) * t}};
+}
+
 /* The world map's camera-dependent part: the sprites (snapped to the
    target's pixels, so they need the camera), the overlay plane, and which
    copies of the wrapping map the view reaches. */
-#define S3D_CLOUD_Y 110.0f
 static void s3d_world_view(const ct_scene *sc, const float *eye, const float *at,
                            const float *up, float fovy, float dist, int pw, int ph)
 {
@@ -2445,15 +2465,12 @@ static int s3d_render(const ct_scene *sc, const settings *s, int pw, int ph, int
         p_glUniform1i(U(P, "uPassKind"), 0);
         p_glUniform1f(U(P, "uTime"), (float)(g.frame % 36000u) / 60.0f);
         p_glUniform1i(U(P, "uOverlayChr"), sc->layer[2].chr_base);
-        p_glUniform4f(U(P, "uOverlay"), (float)sc->overlay_x, (float)sc->overlay_y,
-                      8.0f * sc->overlay_w, 8.0f * sc->overlay_h);
-        p_glUniform4f(U(P, "uCloud"), S3D_CLOUD_Y, sc->overlay_blend / 16.0f * 0.8f,
-                      cloud_ni ? 0.3f * a : 0.0f, 0.0f);
-        /* where the line of sight to the point looked at crosses the
-           overlay: it thins out there, so it never hides the player */
-        float t = eye[1] > S3D_CLOUD_Y ? (eye[1] - S3D_CLOUD_Y) / (eye[1] - at[1]) : 0.0f;
-        p_glUniform2f(U(P, "uCloudClear"), eye[0] + (at[0] - eye[0]) * t,
-                      eye[2] + (at[2] - eye[2]) * t);
+        s3d_clouds cl;
+        s3d_cloud_look(sc, eye, at, a, &cl);
+        p_glUniform4f(U(P, "uOverlay"), cl.overlay[0], cl.overlay[1], cl.overlay[2],
+                      cl.overlay[3]);
+        p_glUniform4f(U(P, "uCloud"), cl.cloud[0], cl.cloud[1], cl.cloud[2], 0.0f);
+        p_glUniform2f(U(P, "uCloudClear"), cl.clear[0], cl.clear[1]);
     }
     s3d_draw(0, P);
     }
@@ -2615,13 +2632,25 @@ int hd2d_scene_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu
     s3d_render_size(s, f->pw, f->ph, &o->render_w, &o->render_h);
     if (world) {
         s3d_world_view(sc, c.eye, c.at, c.up, c.fovy, c.dist, o->render_w, o->render_h);
-        g.s3.spr.ni = cloud_first;   /* without the overlay plane, not ported yet */
         o->sprites = &g.s3.spr;
+        o->sprites_ni = cloud_first;
+        if (!sc->layer[2].tiles || sc->overlay_w > CT_SCENE_WORLD_STRIDE ||
+            sc->overlay_h > S3D_OVERLAY_ROWS)
+            cloud_ni = 0;
+        o->cloud_ni = cloud_ni;
+        if (cloud_ni) {
+            s3d_clouds cl;
+            s3d_cloud_look(sc, c.eye, c.at, f->scene_amt, &cl);
+            memcpy(o->overlay, cl.overlay, sizeof o->overlay);
+            memcpy(o->cloud, cl.cloud, sizeof o->cloud);
+            memcpy(o->cloud_clear, cl.clear, sizeof o->cloud_clear);
+        }
         o->n_copies = n_copies;
         memcpy(o->copies, copies, sizeof o->copies);
         o->normals = s3d_world_normals(&o->normals_w, &o->normals_h);
     } else {
         o->sprites = s3d_build_sprites(sc, &p, &g.s3.spr) < 0 ? NULL : &g.s3.spr;
+        o->sprites_ni = g.s3.spr.ni;
         o->n_copies = 1;
     }
     s3d_look l;

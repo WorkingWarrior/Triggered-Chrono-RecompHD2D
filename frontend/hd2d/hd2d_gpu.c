@@ -7,8 +7,8 @@
  * picture's size.
  *
  * The 3D diorama so far: a field map's floors, walls and roofs or the world
- * map's landscape (without its clouds and water shimmer), and the sprites on
- * it, with the camera, a depth buffer, the key light's shadows and ambient
+ * map's landscape with its clouds (without the water's shimmer), and the
+ * sprites on it, with the camera, a depth buffer, the key light's shadows and ambient
  * occlusion, the render scale (FSR 1), and the UI over them (draw_scene), in
  * the hd2d3d and deck3d looks. What it has no geometry for stays 2D
  * (scene3d_ready). */
@@ -40,7 +40,9 @@ typedef struct {
 #define VRAM_AT     (2 * (FRAME_BYTES + LAYER_BYTES))
 #define PAL_AT      (VRAM_AT + VRAM_BYTES)
 #define BOX_AT      (PAL_AT + PAL_BYTES)
-#define UPLOAD_BYTES (BOX_AT + LAYER_BYTES)
+#define OVERLAY_AT  (BOX_AT + LAYER_BYTES)   /* the world map's overlay, tilemap words */
+#define OVERLAY_BYTES (CT_SCENE_WORLD_STRIDE * S3D_OVERLAY_ROWS * 2)
+#define UPLOAD_BYTES (OVERLAY_AT + OVERLAY_BYTES)
 #define LIT_FORMAT SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
 #define MAT_FORMAT SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM
 /* The upscaled 3D picture: encoded color (easu3d.frag), a = UI. */
@@ -76,6 +78,7 @@ typedef struct {
 /* scene3d.frag's. */
 typedef struct {
     float light[4], key[4], ambient[4], eye[4], cam[4], fog[4], depth[4], misc[4];
+    float overlay[4], cloud[4], cloud_clear[4];
 } scene3d_params;
 
 typedef struct {
@@ -132,13 +135,13 @@ static struct {
     SDL_GPUGraphicsPipeline *p_bright2;   /* with the plain copy too */
     SDL_GPUGraphicsPipeline *p_window, *p_shot;
     /* The 3D diorama; p_ui3d NULL: it can't be made, the 2D view stands in. */
-    SDL_GPUGraphicsPipeline *p_shadow3d, *p_scene3d, *p_world3d, *p_ui3d;
+    SDL_GPUGraphicsPipeline *p_shadow3d, *p_scene3d, *p_world3d, *p_cloud3d, *p_ui3d;
     SDL_GPUGraphicsPipeline *p_aoprep, *p_ssao, *p_aoblur;
     SDL_GPUGraphicsPipeline *p_easu, *p_ui3d_up;   /* below a render scale of 1 */
     SDL_GPUTexture *t_shadow;   /* S3D_SHADOW_SIZE a side, depth */
     SDL_GPUSampler *compare;    /* its lookup */
     SDL_GPUTextureFormat depth_format;
-    SDL_GPUTexture *t_vram, *t_cgram, *t_box;
+    SDL_GPUTexture *t_vram, *t_cgram, *t_box, *t_overlay;
     SDL_GPUTexture *t_normals;  /* the world map's ground, normals_w x normals_h; 1 x 1 before one */
     int normals_w, normals_h;
     SDL_GPUSampler *wrap;       /* its lookup */
@@ -288,7 +291,9 @@ static int scene3d_make(void)
     const SDL_GPUTextureUsageFlags in = SDL_GPU_TEXTUREUSAGE_SAMPLER;
     if (!(g.t_vram = make_tex(SDL_GPU_TEXTUREFORMAT_R8G8_UNORM, in, 256, 128)) ||
         !(g.t_cgram = make_tex(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, in, 256, 1)) ||
-        !(g.t_box = make_tex(SDL_GPU_TEXTUREFORMAT_R8_UNORM, in, SCHED_WIDTH, SCHED_HEIGHT)))
+        !(g.t_box = make_tex(SDL_GPU_TEXTUREFORMAT_R8_UNORM, in, SCHED_WIDTH, SCHED_HEIGHT)) ||
+        !(g.t_overlay = make_tex(SDL_GPU_TEXTUREFORMAT_R8G8_UNORM, in, CT_SCENE_WORLD_STRIDE,
+                                 S3D_OVERLAY_ROWS)))
         return -1;
     if (!(g.t_shadow = make_tex(g.depth_format, DEPTH_USAGE, S3D_SHADOW_SIZE, S3D_SHADOW_SIZE)) ||
         !(g.compare = make_sampler(SDL_GPU_FILTER_LINEAR, 1, 0)) ||
@@ -297,7 +302,7 @@ static int scene3d_make(void)
         return -1;
     SDL_GPUShader *sh[9] = {
         make_shader(spv_scene3d_vert, sizeof spv_scene3d_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 1),
-        make_shader(spv_scene3d_frag, sizeof spv_scene3d_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 5, 1),
+        make_shader(spv_scene3d_frag, sizeof spv_scene3d_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 6, 1),
         make_shader(spv_fullscreen_vert, sizeof spv_fullscreen_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0,
                     0),
         make_shader(spv_ui3d_frag, sizeof spv_ui3d_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1),
@@ -337,6 +342,22 @@ static int scene3d_make(void)
            drawn right after it. */
         ci.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
         g.p_world3d = g.p_scene3d ? SDL_CreateGPUGraphicsPipeline(g.dev, &ci) : NULL;
+        /* Its overlay plane: blended over by its opacity, the alphas (the
+           depth, the ground's normal) and the depth buffer kept. */
+        SDL_GPUColorTargetDescription over[2] = {ct[0], ct[1]};
+        for (int k = 0; k < 2; k++)
+            over[k].blend_state = (SDL_GPUColorTargetBlendState){
+                .enable_blend = true,
+                .src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA,
+                .dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+                .color_blend_op = SDL_GPU_BLENDOP_ADD,
+                .src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO,
+                .dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE,
+                .alpha_blend_op = SDL_GPU_BLENDOP_ADD};
+        ci.target_info.color_target_descriptions = over;
+        ci.depth_stencil_state.enable_depth_write = false;
+        g.p_cloud3d = g.p_world3d ? SDL_CreateGPUGraphicsPipeline(g.dev, &ci) : NULL;
+        ci.depth_stencil_state.enable_depth_write = true;
         ci.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS;
         /* The shadow map: depth alone, pushed back a little (hd2d.c's
            glPolygonOffset). */
@@ -348,7 +369,7 @@ static int scene3d_make(void)
             .depth_stencil_format = g.depth_format, .has_depth_stencil_target = true};
         g.p_shadow3d = SDL_CreateGPUGraphicsPipeline(g.dev, &ci);
         const SDL_GPUTextureFormat ao = AO_FORMAT, up = UP_FORMAT;
-        g.p_aoprep = g.p_world3d && g.p_shadow3d ? make_pipeline(sh[2], sh[5], &ao, 1) : NULL;
+        g.p_aoprep = g.p_cloud3d && g.p_shadow3d ? make_pipeline(sh[2], sh[5], &ao, 1) : NULL;
         g.p_ssao = g.p_aoprep ? make_pipeline(sh[2], sh[6], &ao, 1) : NULL;
         g.p_aoblur = g.p_ssao ? make_pipeline(sh[2], sh[7], &ao, 1) : NULL;
         g.p_easu = g.p_aoblur ? make_pipeline(sh[2], sh[8], &up, 1) : NULL;
@@ -525,6 +546,7 @@ void hd2d_gpu_shutdown(void)
         SDL_ReleaseGPUTexture(g.dev, g.t_vram);
         SDL_ReleaseGPUTexture(g.dev, g.t_cgram);
         SDL_ReleaseGPUTexture(g.dev, g.t_box);
+        SDL_ReleaseGPUTexture(g.dev, g.t_overlay);
         SDL_ReleaseGPUTexture(g.dev, g.t_normals);
         SDL_ReleaseGPUSampler(g.dev, g.wrap);
         mesh_free(&g.map);
@@ -539,6 +561,7 @@ void hd2d_gpu_shutdown(void)
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_shadow3d);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_scene3d);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_world3d);
+        SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_cloud3d);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_ui3d);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_emit);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_gauss);
@@ -825,13 +848,15 @@ static int scene3d_ready(const hd2d_source *s, const hd2d_frame *f)
         return 0;
     }
     if (world)
-        scene3d_say(g.scene.sprites->ni ? 6 : 7, g.scene.sprites->ni
+        scene3d_say(g.scene.sprites_ni ? 6 : 7, g.scene.sprites_ni
                         ? "3D: drawing the world map and its sprites"
                         : "3D: drawing the world map, no sprite on screen");
-    else if (g.scene.sprites->ni)
+    else if (g.scene.sprites_ni)
         scene3d_say(4, "3D: drawing the map and its sprites");
     else
         scene3d_say(2, "3D: drawing the map, no sprite on screen");
+    if (g.scene.cloud_ni)
+        scene3d_say(8, "3D: with the world map's clouds");
     scene3d_say_quality(f);
     return 1;
 }
@@ -934,15 +959,16 @@ static int scene3d_upload(SDL_GPUCopyPass *cp)
     return mesh_upload(cp, &g.sprites, g.scene.sprites, 256);
 }
 
-/* From index first on. */
-static void mesh_draw(SDL_GPURenderPass *rp, const gpu_mesh *b, Uint32 first)
+/* The indices from first to end. */
+static void mesh_draw(SDL_GPURenderPass *rp, const gpu_mesh *b, Uint32 first, Uint32 end)
 {
-    if (b->ni <= first)
+    end = end < b->ni ? end : b->ni;
+    if (end <= first)
         return;
     SDL_BindGPUVertexBuffers(rp, 0, &(SDL_GPUBufferBinding){.buffer = b->v}, 1);
     SDL_BindGPUIndexBuffer(rp, &(SDL_GPUBufferBinding){.buffer = b->i},
                            SDL_GPU_INDEXELEMENTSIZE_32BIT);
-    SDL_DrawGPUIndexedPrimitives(rp, b->ni - first, 1, first, 0, 0);
+    SDL_DrawGPUIndexedPrimitives(rp, end - first, 1, first, 0, 0);
 }
 
 /* The scene's map, from index first on, at each of its places, and the
@@ -955,7 +981,10 @@ static void scene_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *rp, camera3
         c->offset[0] = spr ? 0.0f : g.scene.copies[k][0];
         c->offset[2] = spr ? 0.0f : g.scene.copies[k][1];
         SDL_PushGPUVertexUniformData(cmd, 0, c, sizeof *c);
-        mesh_draw(rp, spr ? &g.sprites : &g.map, spr ? 0 : first);
+        if (spr)
+            mesh_draw(rp, &g.sprites, 0, (Uint32)g.scene.sprites_ni);
+        else
+            mesh_draw(rp, &g.map, first, g.map.ni);
     }
 }
 
@@ -1071,6 +1100,13 @@ static int draw_scene(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
     memcpy(sp.fog, s->fog, sizeof sp.fog);
     memcpy(sp.depth, s->depth, sizeof sp.depth);
 
+    if (s->cloud_ni) {
+        memcpy(sp.overlay, s->overlay, sizeof sp.overlay);
+        vec4_of(sp.cloud, s->cloud);
+        memcpy(sp.cloud_clear, s->cloud_clear, sizeof s->cloud_clear);
+        sp.cloud_clear[2] = (float)s->sc->layer[2].chr_base;
+    }
+
     const SDL_FColor around = {s->around[0], s->around[1], s->around[2], 1.0f};
     SDL_GPUColorTargetInfo ct[2] = {
         {.texture = g.t3_lit, .clear_color = around, .load_op = SDL_GPU_LOADOP_CLEAR,
@@ -1085,13 +1121,20 @@ static int draw_scene(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
     SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cmd, ct, 2, &dt);
     if (!rp)
         return -1;
-    const SDL_GPUTextureSamplerBinding tex[5] = {{g.t_vram, g.nearest}, {g.t_cgram, g.nearest},
+    const SDL_GPUTextureSamplerBinding tex[6] = {{g.t_vram, g.nearest}, {g.t_cgram, g.nearest},
                                                  {g.t_emit[0], g.linear}, {g.t_shadow, g.compare},
-                                                 {g.t_normals, g.wrap}};
+                                                 {g.t_normals, g.wrap}, {g.t_overlay, g.nearest}};
     SDL_BindGPUGraphicsPipeline(rp, world ? g.p_world3d : g.p_scene3d);
-    SDL_BindGPUFragmentSamplers(rp, 0, tex, 5);
+    SDL_BindGPUFragmentSamplers(rp, 0, tex, 6);
     SDL_PushGPUFragmentUniformData(cmd, 0, &sp, sizeof sp);
     scene_draw(cmd, rp, &cam, 0);
+    if (s->cloud_ni) {   /* over the ground and the sprites, under the UI */
+        sp.cam[3] = 1.0f;
+        SDL_BindGPUGraphicsPipeline(rp, g.p_cloud3d);
+        SDL_BindGPUFragmentSamplers(rp, 0, tex, 6);
+        SDL_PushGPUFragmentUniformData(cmd, 0, &sp, sizeof sp);
+        mesh_draw(rp, &g.sprites, (Uint32)s->sprites_ni, (Uint32)(s->sprites_ni + s->cloud_ni));
+    }
     SDL_EndGPURenderPass(rp);
 
     /* (before the UI covers the material) */
@@ -1138,6 +1181,15 @@ static int light_layers(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
     return draw(cmd, g.p_layers, gbuf, 3, in, 5, &lp, sizeof lp);
 }
 
+/* n 16-bit words, low byte first. */
+static void put_words(uint8_t *o, const uint16_t *w, Uint32 n)
+{
+    for (Uint32 k = 0; k < n; k++) {
+        o[2 * k] = (uint8_t)w[k];
+        o[2 * k + 1] = (uint8_t)(w[k] >> 8);
+    }
+}
+
 /* Record the whole frame, into out. The caller submits cmd whatever this returns. */
 static int record(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL_GPUTexture *out,
                   const hd2d_source *s, const hd2d_frame *f)
@@ -1154,11 +1206,10 @@ static int record(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL_
     memcpy(p + behind_at, have_behind ? s->behind : s->bgrx, FRAME_BYTES);
     memcpy(p + behind_at + FRAME_BYTES, have_behind ? s->behind_layers : s->layers, LAYER_BYTES);
     if (g.in3d) {
-        uint8_t *v = p + VRAM_AT;
-        for (Uint32 k = 0; k < VRAM_BYTES / 2; k++) {
-            v[2 * k] = (uint8_t)g.scene.sc->vram[k];
-            v[2 * k + 1] = (uint8_t)(g.scene.sc->vram[k] >> 8);
-        }
+        put_words(p + VRAM_AT, g.scene.sc->vram, VRAM_BYTES / 2);
+        if (g.scene.cloud_ni)
+            put_words(p + OVERLAY_AT, g.scene.sc->layer[2].tiles,
+                      CT_SCENE_WORLD_STRIDE * (Uint32)g.scene.sc->overlay_h);
         memcpy(p + PAL_AT, g.scene.palette, PAL_BYTES);
         memcpy(p + BOX_AT, g.scene.box, LAYER_BYTES);
     }
@@ -1177,6 +1228,9 @@ static int record(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL_
         copy_to(cp, g.upload, VRAM_AT, g.t_vram, 256, 128);
         copy_to(cp, g.upload, PAL_AT, g.t_cgram, 256, 1);
         copy_to(cp, g.upload, BOX_AT, g.t_box, SCHED_WIDTH, SCHED_HEIGHT);
+        if (g.scene.cloud_ni)
+            copy_to(cp, g.upload, OVERLAY_AT, g.t_overlay, CT_SCENE_WORLD_STRIDE,
+                    g.scene.sc->overlay_h);
         bad = scene3d_upload(cp);
     }
     SDL_EndGPUCopyPass(cp);
