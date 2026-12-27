@@ -82,9 +82,9 @@ also after a fallback because no Vulkan device could be opened.
   buffer, the key light's shadows, the ambient occlusion (`--ao` and its size), haze, the
   point lights, the render scale and the sharpening (FSR 1 below 100%, CAS at 100%), the
   depth of field and the rest of the picture's passes, and the UI flat on top, at full size.
-  The world map too: its relief, still water, shadows, occlusion, wrap-around, sprites and
+  The world map too: its relief, shimmering water, shadows, occlusion, wrap-around, sprites and
   clouds with their shadows, with its own camera. No crossfade yet, and on the world map no
-  shimmer on the water and no entrance marks. The 2D view is drawn where the OpenGL
+  entrance marks. The 2D view is drawn where the OpenGL
   diorama draws it too ([below](#the-3d-diorama-hd2d3d)), and for a world map whose
   module gives no cells or tiles. The log says which it is
   (`hd2d_gpu: deck3d: ...`), and with it the render scale, the occlusion's size and the
@@ -101,7 +101,9 @@ also after a fallback because no Vulkan device could be opened.
   `deck3d` while paused, and coming back from the world map (2D then) to a map in 3D works.
   Commit `5d9d2d3` there: in a replay of the game, both looks draw the world map and the
   character on it in 3D, on the way out of Leene Square and back; 515 frames, none skipped.
-  Crossing the map's edge wasn't tried.
+  Crossing the map's edge wasn't tried. Commit `140b6f5` there: translucent clouds over
+  land and water and their moving shadows in both looks, 515 frames, none skipped; Leene
+  Square afterwards identical to `5d9d2d3`'s.
 - **Not ported:** asset packs' art, HD text, the touch
   overlay, `--log-gpu`.
 

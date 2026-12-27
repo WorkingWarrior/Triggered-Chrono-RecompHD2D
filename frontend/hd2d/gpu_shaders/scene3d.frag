@@ -3,14 +3,14 @@
 //
 // SDL_GPU backend (hd2d_gpu.c): shaders/scene3d.frag ported for a field
 // map's floors, walls, roofs and sprites, and for the world map's ground
-// (S3D_N_TERRAIN: its normal comes from the height map), still water
-// (S3D_N_WATER), sprites, and its overlay layer (clouds): a plane blended over
+// (S3D_N_TERRAIN: its normal comes from the height map), water with
+// a shimmer (S3D_N_WATER), sprites, and its overlay layer (clouds): a plane blended over
 // them, and the soft shadows it casts. Each quad names an 8x8 tile in VRAM
 // (scene3d.h's packing), decoded here from the console's VRAM and CGRAM.
 // Color 0 is transparent (discarded, so it hides nothing) except on the back
 // layer's floor, where it is the backdrop. Lit relative to the sunlit floor, which keeps its colors, with
 // the key light's shadow map, the point-light map and haze. Not ported yet:
-// the water's shimmer and the entrance marks; asset packs.
+// the entrance marks; asset packs.
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
@@ -32,7 +32,8 @@ layout(std140, set = 3, binding = 0) uniform Params {
     vec4 uMisc;       // point lights, haze start, haze end, shadow texel
     vec4 uOverlay;    // the overlay: scroll, size, px
     vec4 uCloud;      // its height, opacity, shadow amount (0: none)
-    vec4 uCloudClear; // xy: where it thins out (over the player); z: its tiles' VRAM address
+    vec4 uCloudClear; // xy: where it thins out (over the player); z: its tiles' VRAM address;
+                      // w: seconds, for the water
 };
 
 layout(location = 0) in vec2 vUV;
@@ -120,6 +121,17 @@ void main()
     if (obj)
         rel = mix(vec3(shade), rel, 0.4);   // sprites: mostly their own shading
     vec3 lit = col * rel;
+    if (ni == 7) {   // water: a slow swell, and glints that twinkle, on the console's pixels
+        float time = uCloudClear.w;
+        vec2 p = floor(vWorld.xz);
+        float w = sin(p.x * 0.05 + time * 0.9 + 1.5 * sin(p.y * 0.04 + time * 0.3)) *
+                  sin(p.y * 0.06 - time * 0.7);
+        lit *= 1.0 + 0.035 * w;
+        vec2 cell = floor(p / 3.0);
+        float h = fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);
+        float tw = pow(max(sin(time * 1.7 + h * 40.0), 0.0), 24.0) * step(0.93, fract(h * 7.31));
+        lit += vec3(0.22, 0.26, 0.3) * tw * shade * (0.6 + 0.4 * w);
+    }
 
     // Point lights where the console drew this pixel (screen row = z - height).
     vec2 sp = vec2(vWorld.x - uCam.x, vWorld.z - vWorld.y - uCam.y) / vec2(256.0, 224.0);

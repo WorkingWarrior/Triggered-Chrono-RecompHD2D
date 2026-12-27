@@ -51,6 +51,7 @@ typedef struct {
     int cloud_ni;                     /* that plane's (clouds): 0: none this frame */
     float overlay[4];                 /* the overlay's scroll and size, px (scene3d.frag's uOverlay) */
     float cloud[3], cloud_clear[2];   /* and its uCloud, uCloudClear */
+    float time;                       /* seconds, for the world map's water */
     int n_copies;                     /* the map is drawn at these offsets (x, z): one, or a */
     float copies[9][2];               /* wrapping world map's neighbours the view reaches */
     const uint8_t *normals;           /* the world map's ground: normals_w x normals_h RGBA8, */

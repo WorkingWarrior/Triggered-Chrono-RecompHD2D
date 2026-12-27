@@ -2012,6 +2012,9 @@ static void s3d_draw(int raised_only, int prog)
     p_glBindVertexArray(g.vao);
 }
 
+/* scene3d.frag's uTime, seconds. */
+static float s3d_time(void) { return (float)(g.frame % 36000u) / 60.0f; }
+
 /* The overlay plane's numbers in scene3d.frag; a: the scene effects' share. */
 typedef struct {
     float overlay[4];   /* scroll, size, px */
@@ -2463,7 +2466,7 @@ static int s3d_render(const ct_scene *sc, const settings *s, int pw, int ph, int
         bind_tex(6, g.s3.t_world_nrm);
         bind_tex(7, g.s3.t_overlay);
         p_glUniform1i(U(P, "uPassKind"), 0);
-        p_glUniform1f(U(P, "uTime"), (float)(g.frame % 36000u) / 60.0f);
+        p_glUniform1f(U(P, "uTime"), s3d_time());
         p_glUniform1i(U(P, "uOverlayChr"), sc->layer[2].chr_base);
         s3d_clouds cl;
         s3d_cloud_look(sc, eye, at, a, &cl);
@@ -2638,6 +2641,7 @@ int hd2d_scene_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu
             sc->overlay_h > S3D_OVERLAY_ROWS)
             cloud_ni = 0;
         o->cloud_ni = cloud_ni;
+        o->time = s3d_time();
         if (cloud_ni) {
             s3d_clouds cl;
             s3d_cloud_look(sc, c.eye, c.at, f->scene_amt, &cl);

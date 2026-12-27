@@ -7,10 +7,9 @@
  * picture's size.
  *
  * The 3D diorama so far: a field map's floors, walls and roofs or the world
- * map's landscape with its clouds (without the water's shimmer), and the
- * sprites on it, with the camera, a depth buffer, the key light's shadows and ambient
- * occlusion, the render scale (FSR 1), and the UI over them (draw_scene), in
- * the hd2d3d and deck3d looks. What it has no geometry for stays 2D
+ * map's landscape with its clouds, and the sprites on it, with the camera, a
+ * depth buffer, the key light's shadows and ambient occlusion, the render
+ * scale (FSR 1), and the UI over them (draw_scene), in the hd2d3d and deck3d looks. What it has no geometry for stays 2D
  * (scene3d_ready). */
 #include "hd2d_gpu.h"
 
@@ -1100,6 +1099,7 @@ static int draw_scene(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
     memcpy(sp.fog, s->fog, sizeof sp.fog);
     memcpy(sp.depth, s->depth, sizeof sp.depth);
 
+    sp.cloud_clear[3] = s->time;
     if (s->cloud_ni) {
         memcpy(sp.overlay, s->overlay, sizeof sp.overlay);
         vec4_of(sp.cloud, s->cloud);
