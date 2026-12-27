@@ -4,10 +4,10 @@
  * HD-2D through SDL_GPU: a prototype beside the OpenGL renderer (hd2d.h),
  * which stays the default. The light sources are found and blurred into a
  * light map, the PPU's layer G-buffer is classified and lit at the console's
- * size, then come the depth of field, the bloom, the sharp upscale, the grade and the message, with the UI
- * ungraded. The look, aspect, debug view and message are hd2d.h's
- * (hd2d_set_preset ...); tilt, side fill, the 3D
- * diorama, asset packs and HD text are not ported.
+ * size, then come the diorama tilt, the depth of field, the bloom, the sharp
+ * upscale, the grade and the message, with the UI ungraded. The look, aspect,
+ * debug view and message are hd2d.h's (hd2d_set_preset ...); side fill, the
+ * 3D diorama, asset packs and HD text are not ported.
  * Shaders: gpu_shaders/, embedded as SPIR-V, so it needs Vulkan. */
 #ifndef HD2D_GPU_H
 #define HD2D_GPU_H

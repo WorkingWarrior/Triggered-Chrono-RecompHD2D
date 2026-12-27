@@ -41,11 +41,13 @@ typedef struct {
 typedef struct {
     float size[2], pic[2];
     float threshold, pad[3];
+    float tilt[4];
 } bright_params;
 
 typedef struct {
     float focus[4], dof[4];
     float size[2], pic[2];
+    float tilt[4];
 } coc_params;
 
 typedef struct {
@@ -59,7 +61,7 @@ typedef struct {
     float grain, split, time, osd_alpha;
     Sint32 effects, debug;
     float bloom, pad;
-    float focus[4], dof[4];
+    float focus[4], dof[4], tilt[4];
 } present_params;
 
 static struct {
@@ -155,7 +157,7 @@ static int make_pipelines(void)
     SDL_GPUShader *dofblur = make_shader(spv_dofblur_frag, sizeof spv_dofblur_frag,
                                          SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
     SDL_GPUShader *bright = make_shader(spv_bright_frag, sizeof spv_bright_frag,
-                                        SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
+                                        SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1);
     const SDL_GPUTextureFormat gbuf[3] = {LIT_FORMAT, MAT_FORMAT, LIT_FORMAT},
                                planes[2] = {LIT_FORMAT, LIT_FORMAT}, shot = SHOT_FORMAT;
     const SDL_GPUTextureFormat swap = SDL_GetGPUSwapchainTextureFormat(g.dev, g.win);
@@ -399,17 +401,25 @@ static int light_map(SDL_GPUCommandBuffer *cmd, int ui_z)
     return blur(cmd, g.t_emit, EMIT_W, EMIT_H) || blur(cmd, g.t_emit, EMIT_W, EMIT_H) ? -1 : 0;
 }
 
+/* The shaders' uTilt (planes.glsl). */
+static void tilt_params(const hd2d_frame *f, float tilt[4])
+{
+    tilt[0] = 0.5f, tilt[1] = f->focus_y, tilt[2] = f->tilt, tilt[3] = 0;
+}
+
 /* The bloom source from the picture (pw x ph), or with pw 0 a copy of a
    smaller target (threshold < 0), into dst, w x h. */
-static int bright(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *src, SDL_GPUTexture *dst, int w,
-                  int h, int pw, int ph, float threshold)
+static int bright(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f, SDL_GPUTexture *src,
+                  SDL_GPUTexture *dst, int w, int h, int pw, int ph, float threshold)
 {
     bright_params bp = {.size = {(float)w, (float)h}, .pic = {(float)pw, (float)ph},
                         .threshold = threshold};
-    SDL_GPUTextureSamplerBinding in[2] = {{src, g.linear}, {g.t_mat, g.nearest}};
+    tilt_params(f, bp.tilt);
+    SDL_GPUTextureSamplerBinding in[3] = {{src, g.linear}, {g.t_mat, g.nearest},
+                                          {g.t_back, g.linear}};
     SDL_GPUColorTargetInfo ct = {.texture = dst, .load_op = SDL_GPU_LOADOP_DONT_CARE,
                                  .store_op = SDL_GPU_STOREOP_STORE};
-    return draw(cmd, g.p_bright, &ct, 1, in, 2, &bp, sizeof bp);
+    return draw(cmd, g.p_bright, &ct, 1, in, 3, &bp, sizeof bp);
 }
 
 /* The shaders' uFocus and uDof (dof.glsl); the focal plane is at depth 0.5,
@@ -427,6 +437,7 @@ static int depth_of_field(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
     int w = part(f->pw, 2), h = part(f->ph, 2);
     coc_params cp = {.size = {(float)w, (float)h}, .pic = {(float)f->pw, (float)f->ph}};
     focus_params(f, cp.focus, cp.dof);
+    tilt_params(f, cp.tilt);
     SDL_GPUColorTargetInfo to[2][2];
     memset(to, 0, sizeof to);
     for (int k = 0; k < 2; k++) {
@@ -456,13 +467,22 @@ static int depth_of_field(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
 static int bloom(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
 {
     int qw = part(f->pw, 4), qh = part(f->ph, 4), ew = part(f->pw, 8), eh = part(f->ph, 8);
-    if (bright(cmd, g.t_lit, g.t_quarter[0], qw, qh, f->pw, f->ph, f->bloom_threshold) ||
+    if (bright(cmd, f, g.t_lit, g.t_quarter[0], qw, qh, f->pw, f->ph, f->bloom_threshold) ||
         blur(cmd, g.t_quarter, qw, qh))
         return -1;
     if (f->bloom_quarter_only)
         return 0;
-    return bright(cmd, g.t_quarter[0], g.t_eighth[0], ew, eh, 0, 0, -1.0f) ||
+    return bright(cmd, f, g.t_quarter[0], g.t_eighth[0], ew, eh, 0, 0, -1.0f) ||
            blur(cmd, g.t_eighth, ew, eh) ? -1 : 0;
+}
+
+static int has_behind(const hd2d_source *s) { return s->behind && s->behind_layers; }
+
+static void frame_begin(const hd2d_source *s, int w, int h, int offscreen, hd2d_frame *f)
+{
+    hd2d_frame_begin(s->bgrx, s->layers, s->st, w, h, offscreen, f);
+    if (!has_behind(s))
+        f->tilt = 0.0f;   /* nothing to reveal */
 }
 
 /* Record the whole frame, into out. The caller submits cmd whatever this returns. */
@@ -471,7 +491,7 @@ static int record(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL_
 {
     /* Without the behind G-buffer the front layer stands in for it, as in
        hd2d.c. */
-    int have_behind = s->behind && s->behind_layers;
+    int have_behind = has_behind(s);
     const Uint32 behind_at = FRAME_BYTES + LAYER_BYTES;
     uint8_t *p = SDL_MapGPUTransferBuffer(g.dev, g.upload, true);
     if (!p)
@@ -529,6 +549,7 @@ static int record(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL_
         .osd_alpha = g.t_osd ? f->osd_alpha : 0.0f, .effects = f->effects, .debug = f->debug,
         .bloom = f->bloom};
     focus_params(f, pp.focus, pp.dof);
+    tilt_params(f, pp.tilt);
     SDL_GPUColorTargetInfo ct = {.texture = out, .load_op = SDL_GPU_LOADOP_DONT_CARE,
                                  .store_op = SDL_GPU_STOREOP_STORE};
     SDL_GPUTextureSamplerBinding pic[9] = {{g.t_lit, g.linear}, {g.t_mat, g.nearest},
@@ -597,7 +618,7 @@ int hd2d_gpu_begin(const hd2d_source *s, int capture, int *w, int *h)
         return SDL_SubmitGPUCommandBuffer(cmd) ? 0 : fail("cannot submit the frame");
     }
     hd2d_frame f;
-    hd2d_frame_begin(s->bgrx, s->layers, s->st, (int)g.w, (int)g.h, 0, &f);
+    frame_begin(s, (int)g.w, (int)g.h, 0, &f);
     if ((capture && capture_make()) ||
         record(cmd, g.p_window, g.t_cap ? g.t_cap : g.swap, s, &f)) {
         fail("cannot draw the frame");
@@ -693,7 +714,7 @@ int hd2d_gpu_shot(const hd2d_source *s, int ow, int oh, uint8_t *out)
     SDL_GPUCommandBuffer *cmd = t && b ? SDL_AcquireGPUCommandBuffer(g.dev) : NULL;
     if (cmd) {
         hd2d_frame f;
-        hd2d_frame_begin(s->bgrx, s->layers, s->st, ow, oh, 1, &f);
+        frame_begin(s, ow, oh, 1, &f);
         int bad = record(cmd, g.p_shot, t, s, &f);
         if (bad) {
             SDL_CancelGPUCommandBuffer(cmd);

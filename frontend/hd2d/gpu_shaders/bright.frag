@@ -9,30 +9,35 @@
 #extension GL_GOOGLE_include_directive : require
 #include "sharp.glsl"
 
-layout(set = 2, binding = 0) uniform sampler2D uSrc;   // linear: uLit, or the target
+layout(set = 2, binding = 0) uniform sampler2D uLit;   // linear: the lit picture, or the target
 layout(set = 2, binding = 1) uniform sampler2D uMat;   // nearest: r = UI
+layout(set = 2, binding = 2) uniform sampler2D uLitBack;   // linear: the background plane
 layout(std140, set = 3, binding = 0) uniform Params {
     vec2 uSize;         // this pass's target
     vec2 uPic;          // the picture in output pixels
     float uThreshold;
+    vec4 uTilt;         // planes.glsl
 };
 
 layout(location = 0) out vec4 oColor;
 
+#include "planes.glsl"
+
 vec3 at(vec2 uv)
 {
     if (uPic.x <= 0.0)
-        return texture(uSrc, uv).rgb;
+        return texture(uLit, uv).rgb;
     // The nearest picture pixel, as bright.frag.
-    vec2 size = vec2(textureSize(uSrc, 0));
-    return texture(uSrc, sharpUV((floor(uv * uPic) + 0.5) / uPic, size, uPic / size)).rgb;
+    vec4 s, b, m;
+    planes((floor(uv * uPic) + 0.5) / uPic, uPic / vec2(textureSize(uLit, 0)), uTilt.xyz, s, b, m);
+    return s.rgb;
 }
 
 void main()
 {
     vec2 uv = gl_FragCoord.xy / uSize;
     // 4-tap box: this pass also reduces the resolution.
-    vec2 t = 0.5 / (uPic.x > 0.0 ? uPic : vec2(textureSize(uSrc, 0)));
+    vec2 t = 0.5 / (uPic.x > 0.0 ? uPic : vec2(textureSize(uLit, 0)));
     vec3 c = 0.25 * (at(uv + vec2(-t.x, -t.y)) + at(uv + vec2(t.x, -t.y)) +
                      at(uv + vec2(-t.x, t.y)) + at(uv + vec2(t.x, t.y)));
     if (uThreshold < 0.0) {

@@ -19,6 +19,7 @@ typedef struct {
     float bloom, bloom_threshold;
     int bloom_quarter_only;           /* one bloom level, read for both */
     float focus_y, focus_band, focus_ramp;    /* 0 top .. 1 */
+    float tilt;                       /* the foreground's enlargement; needs the behind G-buffer */
     float dof_tilt, dof_depth;        /* blur by distance from that line, and from its depth */
     float dof_radius;                 /* in texels of the half-size targets */
     int effects, debug;

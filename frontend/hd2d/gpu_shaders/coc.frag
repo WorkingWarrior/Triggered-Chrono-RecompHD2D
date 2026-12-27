@@ -18,6 +18,7 @@ layout(std140, set = 3, binding = 0) uniform Params {
     vec4 uDof;
     vec2 uSize;    // this pass's target
     vec2 uPic;     // the picture in output pixels
+    vec4 uTilt;    // planes.glsl
 };
 
 layout(location = 0) out vec4 oBg;   // rgb, a = blur amount
@@ -35,10 +36,10 @@ void planesLinear(vec2 uv, out vec4 scene, out vec4 back)
     vec2 hi = (clamp(i0 + 1.0, vec2(0.0), uPic - 1.0) + 0.5) / uPic;
     vec2 scale = uPic / vec2(textureSize(uLit, 0));
     vec4 s00, s10, s01, s11, b00, b10, b01, b11, m;
-    planes(lo, scale, s00, b00, m);
-    planes(vec2(hi.x, lo.y), scale, s10, b10, m);
-    planes(vec2(lo.x, hi.y), scale, s01, b01, m);
-    planes(hi, scale, s11, b11, m);
+    planes(lo, scale, uTilt.xyz, s00, b00, m);
+    planes(vec2(hi.x, lo.y), scale, uTilt.xyz, s10, b10, m);
+    planes(vec2(lo.x, hi.y), scale, uTilt.xyz, s01, b01, m);
+    planes(hi, scale, uTilt.xyz, s11, b11, m);
     scene = mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
     back = mix(mix(b00, b10, f.x), mix(b01, b11, f.x), f.y);
 }

@@ -2497,6 +2497,7 @@ void hd2d_frame_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_pp
     f->focus_y = g.focus_y;
     f->focus_band = s->focus_band;
     f->focus_ramp = s->focus_ramp;
+    f->tilt = s->tilt * a * field_amt;
     f->dof_tilt = s->dof_tilt * a * field_amt;
     f->dof_depth = s->dof_depth * a * field_amt;
     f->dof_radius = dof_radius_for(s, f->ph);

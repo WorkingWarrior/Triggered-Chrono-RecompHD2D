@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 jerbanpls
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// SDL_GPU backend (hd2d_gpu.c), pass 2, at the output size: upscale.frag's
-// sharp bilinear upscale and final.frag's depth of field, bloom, grade,
-// vignette, grain, message and debug views. The UI is put back sharp and ungraded. Not ported yet:
-// tilt, side fill (the bars are black), HD text.
+// SDL_GPU backend (hd2d_gpu.c), pass 4, at the output size: upscale.frag's
+// sharp bilinear upscale with the tilt, and final.frag's depth of field,
+// bloom, grade, vignette, grain, message and debug views. The UI is put back
+// sharp and ungraded. Not ported yet: side fill (the bars are black), HD text.
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "sharp.glsl"
@@ -29,6 +29,7 @@ layout(std140, set = 3, binding = 0) uniform Params {
     float uBloom;
     vec4 uFocus;      // dof.glsl
     vec4 uDof3;
+    vec4 uTilt;       // planes.glsl
 };
 
 layout(location = 0) out vec4 oColor;
@@ -78,7 +79,7 @@ vec3 shade(vec2 fc)
     if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0))))
         return vec3(0.0);
     vec4 scene, back, mat;
-    planes(uv, uRect.zw / vec2(textureSize(uLit, 0)), scene, back, mat);
+    planes(uv, uRect.zw / vec2(textureSize(uLit, 0)), uTilt.xyz, scene, back, mat);
     if (uDebug == 1)
         return mix(classColor(mat.b), scene.rgb, 0.35);
     if (uDebug == 2)
