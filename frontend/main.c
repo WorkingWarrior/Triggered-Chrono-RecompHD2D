@@ -760,6 +760,7 @@ static int write_shot(const char *path, const uint8_t *bgrx, const uint8_t *laye
     int ok;
     if (gpu_mode) {
         uint8_t *buf = malloc((size_t)shot_w * shot_h * 4);
+        hd2d_set_scene(st ? scene_now() : NULL);
         ok = buf && !hd2d_gpu_shot(&(hd2d_source){bgrx, layers, behind, behind_layers, st}, shot_w,
                                     shot_h, buf) &&
              !png_write_bgrx(path, buf, shot_w, shot_h);
@@ -808,6 +809,7 @@ static void take_shots(long f)
    presented (the GL path reads the back buffer just before). */
 static void present_gpu(const hd2d_source *s)
 {
+    hd2d_set_scene(s->st ? scene_now() : NULL);   /* none on the setup screens */
     int w, h;
     int menu = ui_is_open();   /* (drawing it may close it) */
     int menu_due = menu && menu_shot_path;

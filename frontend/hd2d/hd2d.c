@@ -482,6 +482,7 @@ static struct {
         int map_mode;               /* and its mode (field, world) */
         uint32_t empty_hash;        /* and which BG tiles were empty then */
         int have_map;
+        unsigned map_serial;        /* counts the meshes built */
         s3d_mesh map, spr;
         GLuint t_color, t_mat, t_depth, fbo;   /* render size (the picture's x render scale) */
         int w, h;
@@ -1539,6 +1540,8 @@ static void post(const settings *s, int px, int py, int pw, int ph, int ow, int 
 
 #define S3D_SHADOW_SIZE 1024
 #define S3D_FADE_STEP   0.125f   /* 8 frames */
+#define S3D_DOF_TILT    0.25f    /* of the look's tilt-shift band: the real depth does the rest */
+#define S3D_DOF_DEPTH   0.9f
 #define S3D_AO_RADIUS   12.0f    /* ambient occlusion's reach, map px (a cell is 16) */
 
 static void s3d_params_init(void)
@@ -1857,8 +1860,10 @@ static void s3d_upload(GLuint vbo, GLuint ebo, const s3d_mesh *m, GLenum usage)
                    m->ni ? m->idx : NULL, usage);
 }
 
-/* Geometry and the console's state for this frame. */
-static void s3d_update(const ct_scene *sc)
+/* The parts of the 3D view that need no OpenGL, which the SDL_GPU backend
+   takes through hd2d_scene_begin: the mesh, the palette, the camera, the
+   light's numbers. */
+static s3d_params s3d_build_params(void)
 {
     s3d_params p = {g.s3.hmax, 1.0f};
     float tilt = g.s3.tilt * 3.14159265f / 180.0f;
@@ -1867,11 +1872,12 @@ static void s3d_update(const ct_scene *sc)
        with (walls keep the map's grid instead). */
     float st = tilt > 0.1f ? cosf(tilt) / sinf(tilt) : 1.4f;
     p.stretch = g.s3.stretch > 0 ? g.s3.stretch : st < 1.0f ? 1.0f : st > 1.4f ? 1.4f : st;
+    return p;
+}
 
-    bind_tex(0, g.s3.t_vram);
-    p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 128, GL_RED_INTEGER, GL_UNSIGNED_SHORT,
-                      sc->vram);
-    uint8_t pal[256 * 4];
+/* CGRAM as 256 RGBA8 texels. */
+static void s3d_palette(const ct_scene *sc, uint8_t *pal)
+{
     for (int k = 0; k < 256; k++) {
         uint16_t c = sc->cgram[k];
         pal[k * 4 + 0] = (uint8_t)((c & 31) * 255 / 31);
@@ -1879,26 +1885,51 @@ static void s3d_update(const ct_scene *sc)
         pal[k * 4 + 2] = (uint8_t)((c >> 10 & 31) * 255 / 31);
         pal[k * 4 + 3] = 255;
     }
+}
+
+/* The map's mesh (g.s3.map), if the scene's map isn't the one it is of.
+   Returns nonzero when it was built anew. */
+static int s3d_rebuild_map(const ct_scene *sc, const s3d_params *p)
+{
+    uint32_t eh = s3d_empty_hash(sc);
+    if (g.s3.have_map && sc->map_generation == g.s3.map_gen && eh == g.s3.empty_hash &&
+        sc->mode == g.s3.map_mode && g.model_built == g.model_gen)
+        return 0;
+    /* port: asset packs' models: their cell hook first, then (s3d_update,
+       once the map's heights are known) their triangles */
+    if (g.model_fn)
+        g.model_fn(g.model_user, sc, NULL);
+    if ((sc->mode == CT_SCENE_WORLD ? s3d_build_world(sc, &g.s3.map)
+                                    : s3d_build_map(sc, p, &g.s3.map)) < 0)
+        fprintf(stderr, "hd2d: out of memory for the 3D map\n");
+    g.model_built = g.model_gen;
+    g.s3.map_gen = sc->map_generation;
+    g.s3.map_mode = sc->mode;
+    g.s3.empty_hash = eh;
+    g.s3.have_map = 1;
+    g.s3.map_serial++;
+    return 1;
+}
+
+/* Geometry and the console's state for this frame. */
+static void s3d_update(const ct_scene *sc)
+{
+    s3d_params p = s3d_build_params();
+    bind_tex(0, g.s3.t_vram);
+    p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 128, GL_RED_INTEGER, GL_UNSIGNED_SHORT,
+                      sc->vram);
+    uint8_t pal[256 * 4];
+    s3d_palette(sc, pal);
     bind_tex(0, g.s3.t_cgram);
     p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 1, GL_RGBA, GL_UNSIGNED_BYTE, pal);
 
-    uint32_t eh = s3d_empty_hash(sc);
-    if (!g.s3.have_map || sc->map_generation != g.s3.map_gen || eh != g.s3.empty_hash ||
-        sc->mode != g.s3.map_mode || g.model_built != g.model_gen) {
-        /* port: asset packs' models: their cell hook first, then (below,
-           once the map's heights are known) their triangles */
-        if (g.model_fn)
-            g.model_fn(g.model_user, sc, NULL);
-        if ((sc->mode == CT_SCENE_WORLD ? s3d_build_world(sc, &g.s3.map)
-                                        : s3d_build_map(sc, &p, &g.s3.map)) < 0)
-            fprintf(stderr, "hd2d: out of memory for the 3D map\n");
+    if (s3d_rebuild_map(sc, &p)) {
         hd2d_models mo;
         memset(&mo, 0, sizeof mo);
         if (g.model_fn && g.model_fn(g.model_user, sc, &mo) > 0)
             models_upload(&mo);
         else
             models_free();
-        g.model_built = g.model_gen;
         if (sc->mode == CT_SCENE_WORLD) {   /* the ground's normals */
             int nw, nh;
             const uint8_t *n = s3d_world_normals(&nw, &nh);
@@ -1909,10 +1940,6 @@ static void s3d_update(const ct_scene *sc)
         s3d_upload(g.s3.vbo[0], g.s3.ebo[0], &g.s3.map, GL_STATIC_DRAW);
         g.s3.map_ni = g.s3.map.ni;
         g.s3.map_ni_floor = g.s3.map.ni_floor;
-        g.s3.map_gen = sc->map_generation;
-        g.s3.map_mode = sc->mode;
-        g.s3.empty_hash = eh;
-        g.s3.have_map = 1;
     }
     if (sc->mode == CT_SCENE_WORLD) {   /* the overlay's tilemap; sprites wait for the camera */
         bind_tex(0, g.s3.t_overlay);
@@ -2055,6 +2082,101 @@ static void s3d_ao_kernel(float *k, int n)
     }
 }
 
+/* The camera on a scene. mvp's clip space is OpenGL's, y down (m4_persp). */
+typedef struct {
+    float eye[3], at[3], up[3], view[16], proj[16], mvp[16];
+    float dist, zoom, fovy;
+} s3d_cam;
+
+/* The scene's map must be built: its bounds stop the camera. */
+static void s3d_camera(const ct_scene *sc, float aspect, s3d_cam *c)
+{
+    /* The camera: looking at the middle of the console's view, tilted
+       back from straight down, far enough off to show about its width. */
+    /* The world map has a camera of its own (a higher one, if the user
+       likes), centred on the player and never stopped by edges (it wraps). */
+    int world = sc->mode == CT_SCENE_WORLD;
+    float zoom = world ? g.s3.wzoom : g.s3.zoom;
+    float tilt_deg = (world ? g.s3.wtilt : g.s3.tilt) + g.s3.dtilt;   /* port: + the gyro's offset */
+    tilt_deg = tilt_deg < 0 ? 0 : tilt_deg > 80 ? 80 : tilt_deg;
+    float tilt = tilt_deg * 3.14159265f / 180.0f, fovy = g.s3.fov * 3.14159265f / 180.0f;
+    float dist = 128.0f / zoom / (tanf(fovy * 0.5f) * aspect);
+    float *at = c->at;
+    at[0] = (float)sc->camera_x + 128.0f, at[1] = 0.0f, at[2] = (float)sc->camera_y + 120.0f;
+    if (world && sc->player < sc->n_objects) {
+        at[0] = (float)sc->object[sc->player].x;
+        at[2] = (float)sc->object[sc->player].y + 8.0f;
+    }
+    /* The console's camera stops at the map's edges. This one sees
+       further at the top of the picture (and wider there), so it stops
+       sooner: the floor at the picture's edges stays on the map, give or
+       take a margin the walls along an edge cover; a map smaller than the
+       view is centered. */
+    if (!world) {
+        int x0, z0, x1, z1;
+        s3d_map_bounds(&x0, &z0, &x1, &z1);
+        const float margin = 24.0f;
+        float below = tilt - fovy * 0.5f, above = tilt + fovy * 0.5f;   /* from straight down */
+        if (above > 1.45f)
+            above = 1.45f;
+        float near_z = dist * sinf(tilt) - dist * cosf(tilt) * tanf(below > 0 ? below : 0);
+        float far_z = dist * sinf(tilt) - dist * cosf(tilt) * tanf(above);
+        float far_len = dist * cosf(tilt) / cosf(above);   /* eye to the far edge's floor */
+        float half_w = far_len * tanf(fovy * 0.5f) * aspect;
+        if (z1 > z0) {
+            float lo = (float)z0 - margin - far_z, hi = (float)z1 - near_z;
+            at[2] = lo > hi ? 0.5f * (lo + hi) : at[2] < lo ? lo : at[2] > hi ? hi : at[2];
+        }
+        if (x1 > x0) {
+            float lo = (float)x0 - margin + half_w, hi = (float)x1 + margin - half_w;
+            at[0] = lo > hi ? 0.5f * (lo + hi) : at[0] < lo ? lo : at[0] > hi ? hi : at[0];
+        }
+    }
+    float *eye = c->eye, *up = c->up;
+    eye[0] = at[0], eye[1] = at[1] + dist * cosf(tilt), eye[2] = at[2] + dist * sinf(tilt);
+    up[0] = 0.0f, up[1] = sinf(tilt), up[2] = -cosf(tilt);
+    if (g.s3.dyaw != 0.0f) {   /* port: the gyro's turn, about the vertical through at */
+        float yaw = g.s3.dyaw * 3.14159265f / 180.0f, sy = sinf(yaw), cy = cosf(yaw);
+        float h = dist * sinf(tilt);
+        eye[0] = at[0] + h * sy;
+        eye[2] = at[2] + h * cy;
+        up[0] = -cosf(tilt) * sy;
+        up[2] = -cosf(tilt) * cy;
+    }
+    c->dist = dist;
+    c->zoom = zoom;
+    c->fovy = fovy;
+    m4_look(c->view, eye, at, up);
+    m4_persp(c->proj, fovy, aspect, dist * 0.15f, dist * 5.0f, 1);
+    m4_mul(c->mvp, c->proj, c->view);
+}
+
+/* The numbers of scene3d.frag's light and haze. */
+typedef struct {
+    float light[3], key[3], ambient[3];
+    float around[3];   /* the void around the map */
+    float fog[4];      /* haze with distance: rgb, amount */
+    float depth[4];    /* focus distance, depth range, brightness, shadow amount */
+    float misc[3];     /* point lights, haze start, haze end */
+} s3d_look;
+
+static void s3d_lighting(const ct_scene *sc, const settings *s, const s3d_cam *c, float a,
+                         s3d_look *l)
+{
+    float bright = sc->brightness / 15.0f;
+    /* The key light, low from the south-west: lights the walls facing the
+       camera, and casts shadows back and to the right. */
+    *l = (s3d_look){
+        .light = {-0.5f, 0.75f, 0.45f}, .key = {0.55f, 0.51f, 0.44f},
+        .ambient = {0.47f, 0.5f, 0.58f},
+        .around = {0.07f * bright, 0.075f * bright, 0.09f * bright},
+        .fog = {0.27f, 0.30f, 0.37f, 0.6f * s->haze / 0.5f},
+        .depth = {c->dist, c->dist * 1.6f, bright, 0.55f * s->shadow * a},
+        .misc = {s->point_light * a * (0.25f + 0.75f * dark_amt), c->dist * 1.25f,
+                 c->dist * 3.5f}};
+    v3_norm(l->light);
+}
+
 /* The 3D view into g.s3's targets: the surfaces at the render scale,
    their ambient occlusion, EASU up to the picture size when the render
    scale is below 1, the UI on top at the picture size. post() reads the
@@ -2066,9 +2188,10 @@ static void s3d_ao_kernel(float *k, int n)
    BG1 pixels there are compared with the scene's tile decoded from VRAM
    and CGRAM; a tile where they mostly differ is marked, and where marked
    tiles make a box, every console pixel in it is laid flat over the 3D
-   picture, as the UI is. */
-static void s3d_box_mask(const ct_scene *sc, const uint8_t *bgrx, const uint8_t *layers,
-                         int ui_z)
+   picture, as the UI is. Returns the mask, a byte per console pixel;
+   changed: it isn't all zero, or wasn't. */
+static const uint8_t *s3d_box_mask(const ct_scene *sc, const uint8_t *bgrx,
+                                   const uint8_t *layers, int ui_z, int *changed)
 {
     static uint8_t mask[SCHED_WIDTH * SCHED_HEIGHT];
     static int was_set;
@@ -2157,12 +2280,9 @@ static void s3d_box_mask(const ct_scene *sc, const uint8_t *bgrx, const uint8_t 
             }
         }
     }
-    if (any || was_set) {
-        bind_tex(0, g.s3.t_box);
-        p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, SCHED_WIDTH, SCHED_HEIGHT, GL_RED_INTEGER,
-                          GL_UNSIGNED_BYTE, mask);
-    }
+    *changed = any || was_set;
     was_set = any;
+    return mask;
 }
 
 static int s3d_render(const ct_scene *sc, const settings *s, int pw, int ph, int ui_z,
@@ -2187,73 +2307,24 @@ static int s3d_render(const ct_scene *sc, const settings *s, int pw, int ph, int
         return -1;
     s3d_update(sc);
 
-    /* The camera: looking at the middle of the console's view, tilted
-       back from straight down, far enough off to show about its width. */
-    /* The world map has a camera of its own (a higher one, if the user
-       likes), centred on the player and never stopped by edges (it wraps). */
     int world = sc->mode == CT_SCENE_WORLD;
-    float zoom = world ? g.s3.wzoom : g.s3.zoom;
-    float tilt_deg = (world ? g.s3.wtilt : g.s3.tilt) + g.s3.dtilt;   /* port: + the gyro's offset */
-    tilt_deg = tilt_deg < 0 ? 0 : tilt_deg > 80 ? 80 : tilt_deg;
-    float tilt = tilt_deg * 3.14159265f / 180.0f, fovy = g.s3.fov * 3.14159265f / 180.0f;
     float aspect = (float)pw / (float)ph;   /* the picture's, at any render scale */
-    float dist = 128.0f / zoom / (tanf(fovy * 0.5f) * aspect);
-    float at[3] = {(float)sc->camera_x + 128.0f, 0.0f, (float)sc->camera_y + 120.0f};
-    if (world && sc->player < sc->n_objects) {
-        at[0] = (float)sc->object[sc->player].x;
-        at[2] = (float)sc->object[sc->player].y + 8.0f;
-    }
-    /* The console's camera stops at the map's edges. This one sees
-       further at the top of the picture (and wider there), so it stops
-       sooner: the floor at the picture's edges stays on the map, give or
-       take a margin the walls along an edge cover; a map smaller than the
-       view is centered. */
-    if (!world) {
-        int x0, z0, x1, z1;
-        s3d_map_bounds(&x0, &z0, &x1, &z1);
-        const float margin = 24.0f;
-        float below = tilt - fovy * 0.5f, above = tilt + fovy * 0.5f;   /* from straight down */
-        if (above > 1.45f)
-            above = 1.45f;
-        float near_z = dist * sinf(tilt) - dist * cosf(tilt) * tanf(below > 0 ? below : 0);
-        float far_z = dist * sinf(tilt) - dist * cosf(tilt) * tanf(above);
-        float far_len = dist * cosf(tilt) / cosf(above);   /* eye to the far edge's floor */
-        float half_w = far_len * tanf(fovy * 0.5f) * aspect;
-        if (z1 > z0) {
-            float lo = (float)z0 - margin - far_z, hi = (float)z1 - near_z;
-            at[2] = lo > hi ? 0.5f * (lo + hi) : at[2] < lo ? lo : at[2] > hi ? hi : at[2];
-        }
-        if (x1 > x0) {
-            float lo = (float)x0 - margin + half_w, hi = (float)x1 + margin - half_w;
-            at[0] = lo > hi ? 0.5f * (lo + hi) : at[0] < lo ? lo : at[0] > hi ? hi : at[0];
-        }
-    }
-    float eye[3] = {at[0], at[1] + dist * cosf(tilt), at[2] + dist * sinf(tilt)};
-    float up[3] = {0.0f, sinf(tilt), -cosf(tilt)};
-    if (g.s3.dyaw != 0.0f) {   /* port: the gyro's turn, about the vertical through at */
-        float yaw = g.s3.dyaw * 3.14159265f / 180.0f, sy = sinf(yaw), cy = cosf(yaw);
-        float h = dist * sinf(tilt);
-        eye[0] = at[0] + h * sy;
-        eye[2] = at[2] + h * cy;
-        up[0] = -cosf(tilt) * sy;
-        up[2] = -cosf(tilt) * cy;
-    }
-    float view[16], proj[16], mvp[16];
-    m4_look(view, eye, at, up);
-    m4_persp(proj, fovy, aspect, dist * 0.15f, dist * 5.0f, 1);
-    m4_mul(mvp, proj, view);
+    s3d_cam cam;
+    s3d_camera(sc, aspect, &cam);
+    s3d_look look;
+    s3d_lighting(sc, s, &cam, a, &look);
+    const float *eye = cam.eye, *at = cam.at, *view = cam.view, *proj = cam.proj,
+                *mvp = cam.mvp, *L = look.light;
+    float dist = cam.dist, zoom = cam.zoom;
     if (world) {
-        s3d_world_view(sc, eye, at, up, fovy, dist, rw, rh);   /* snapped to the render target */
+        s3d_world_view(sc, eye, at, cam.up, cam.fovy, dist, rw, rh);   /* snapped to the render target */
     } else {
         n_copies = 1;
         copies[0][0] = copies[0][1] = 0.0f;
         cloud_ni = 0;
     }
 
-    /* The key light, low from the south-west: lights the walls facing the
-       camera, and casts shadows back and to the right. */
-    float L[3] = {-0.5f, 0.75f, 0.45f};
-    v3_norm(L);
+    /* The key light's view, for its shadow map. */
     float R = 300.0f / zoom, far_ = 1200.0f;
     float leye[3] = {at[0] + L[0] * far_ * 0.5f, at[1] + L[1] * far_ * 0.5f,
                      at[2] + L[2] * far_ * 0.5f - 60.0f};
@@ -2294,12 +2365,9 @@ static int s3d_render(const ct_scene *sc, const settings *s, int pw, int ph, int
     prof_mark("s3d_shadow");
 
     /* The surfaces. */
-    float fog[3] = {0.27f, 0.30f, 0.37f};   /* haze with distance */
-    const float void_[3] = {0.07f, 0.075f, 0.09f};   /* around the map */
     p_glBindFramebuffer(GL_FRAMEBUFFER, g.s3.fbo);
     p_glViewport(0, 0, rw, rh);
-    float bright = sc->brightness / 15.0f;
-    p_glClearColor(void_[0] * bright, void_[1] * bright, void_[2] * bright, 1.0f);
+    p_glClearColor(look.around[0], look.around[1], look.around[2], 1.0f);
     p_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     p_glClearColor(0, 0, 0, 0);
     /* port: the models' program gets the same (asset packs) */
@@ -2326,14 +2394,14 @@ static int s3d_render(const ct_scene *sc, const settings *s, int pw, int ph, int
     p_glActiveTexture(GL_TEXTURE0 + 12);
     p_glBindTexture(GL_TEXTURE_2D_ARRAY, g.t_pack_atlas);
     p_glUniform3f(U(P, "uLightDir"), L[0], L[1], L[2]);
-    p_glUniform3f(U(P, "uKey"), 0.55f, 0.51f, 0.44f);
-    p_glUniform3f(U(P, "uAmbient"), 0.47f, 0.5f, 0.58f);
+    p_glUniform3f(U(P, "uKey"), look.key[0], look.key[1], look.key[2]);
+    p_glUniform3f(U(P, "uAmbient"), look.ambient[0], look.ambient[1], look.ambient[2]);
     p_glUniform3f(U(P, "uEye"), eye[0], eye[1], eye[2]);
     p_glUniform2f(U(P, "uCam"), (float)sc->camera_x, (float)sc->camera_y);
-    p_glUniform4f(U(P, "uFog"), fog[0], fog[1], fog[2], 0.6f * s->haze / 0.5f);
-    p_glUniform4f(U(P, "uDepth"), dist, dist * 1.6f, bright, 0.55f * s->shadow * a);
-    p_glUniform4f(U(P, "uMisc"), s->point_light * a * (0.25f + 0.75f * dark_amt), dist * 1.25f,
-                  dist * 3.5f, 1.0f / S3D_SHADOW_SIZE);
+    p_glUniform4f(U(P, "uFog"), look.fog[0], look.fog[1], look.fog[2], look.fog[3]);
+    p_glUniform4f(U(P, "uDepth"), look.depth[0], look.depth[1], look.depth[2], look.depth[3]);
+    p_glUniform4f(U(P, "uMisc"), look.misc[0], look.misc[1], look.misc[2],
+                  1.0f / S3D_SHADOW_SIZE);
     if (pass) {
         models_draw(P, (const float (*)[2])copies, n_copies);
         continue;
@@ -2478,6 +2546,57 @@ static float scene_update(const uint8_t *bgrx, const uint8_t *layers, const sche
 }
 
 /* For another backend (hd2d_frame.h): as hd2d_render works it out. */
+/* Whether the look draws this scene (NULL: none) in 3D. */
+static int s3d_wanted(const settings *s, const ct_scene *sc, const sched_ppu_state *st)
+{
+    return s->scene3d && sc && (sc->mode == CT_SCENE_FIELD || sc->mode == CT_SCENE_WORLD) &&
+           sc->vram && !(st && st->mode == 7) &&
+           /* the map's layers (BG1, BG2) on neither screen: the
+              console shows something else over a loaded map (a
+              black screen with text), so the 3D view would show a
+              map nobody sees */
+           !(st && !((st->main_enabled | st->sub_enabled) & 3));
+}
+
+int hd2d_scene_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st,
+                     const hd2d_frame *f, hd2d_scene *o)
+{
+    const settings *s = &presets[cur_preset];
+    const ct_scene *sc = g.s3.scene;
+    if (!s3d_wanted(s, sc, st))
+        return 0;
+    if (g.s3.fov <= 0.0f)   /* (s3d_init does it for the OpenGL renderer) */
+        s3d_params_init();
+    memset(o, 0, sizeof *o);
+    o->sc = sc;
+    if (sc->mode != CT_SCENE_FIELD)
+        return 1;
+    s3d_params p = s3d_build_params();
+    s3d_rebuild_map(sc, &p);
+    o->map = &g.s3.map;
+    o->map_serial = g.s3.map_serial;
+    o->n_sprites = s3d_build_sprites(sc, &p, &g.s3.spr);
+    s3d_palette(sc, o->palette);
+    int changed;
+    o->box = s3d_box_mask(sc, bgrx, layers, f->ui_z, &changed);
+    s3d_cam c;
+    s3d_camera(sc, (float)f->pw / (float)f->ph, &c);
+    s3d_look l;
+    s3d_lighting(sc, s, &c, f->scene_amt, &l);
+    memcpy(o->mvp, c.mvp, sizeof o->mvp);
+    memcpy(o->eye, c.eye, sizeof o->eye);
+    memcpy(o->light, l.light, sizeof o->light);
+    memcpy(o->key, l.key, sizeof o->key);
+    memcpy(o->ambient, l.ambient, sizeof o->ambient);
+    memcpy(o->around, l.around, sizeof o->around);
+    memcpy(o->fog, l.fog, sizeof o->fog);
+    memcpy(o->depth, l.depth, sizeof o->depth);
+    memcpy(o->misc, l.misc, sizeof l.misc);
+    o->dof_tilt = S3D_DOF_TILT * s->dof_tilt * f->scene_amt;
+    o->dof_depth = S3D_DOF_DEPTH * f->scene_amt;
+    return 1;
+}
+
 void hd2d_frame_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st,
                       int ow, int oh, int offscreen, hd2d_frame *f)
 {
@@ -2488,6 +2607,7 @@ void hd2d_frame_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_pp
     float a = scene_update(bgrx, layers, st, &f->ui_z);
     if (!s->effects)
         a = 0.0f;
+    f->scene_amt = a;
     f->relief = s->relief * a;
     f->shadow = s->shadow * a;
     f->ao = s->ao * a;
@@ -2602,14 +2722,7 @@ void hd2d_render(const uint8_t *bgrx, const uint8_t *layers, const uint8_t *behi
        map view; else the 2D path; both while crossfading. Fading out with
        no scene left (a battle starting), the last 3D frame stays. */
     const ct_scene *sc = g.s3.scene;
-    int want3 = s->scene3d && g.s3.ok && sc &&
-                (sc->mode == CT_SCENE_FIELD || sc->mode == CT_SCENE_WORLD) && sc->vram &&
-                !(st && st->mode == 7) &&
-                /* the map's layers (BG1, BG2) on neither screen: the
-                   console shows something else over a loaded map (a
-                   black screen with text), so the 3D view would show a
-                   map nobody sees */
-                !(st && !((st->main_enabled | st->sub_enabled) & 3));
+    int want3 = g.s3.ok && s3d_wanted(s, sc, st);
     if (!s->scene3d || (!want3 && (g.s3.pic_w != pw || g.s3.pic_h != ph)))
         g.s3.amt = 0.0f;
     else
@@ -2640,15 +2753,20 @@ void hd2d_render(const uint8_t *bgrx, const uint8_t *layers, const uint8_t *behi
         post(s, px, py, pw, ph, ow, oh, offscreen, tilt, dof_tilt, dof_depth, osd_alpha, 0, 0.0f);
     }
     if (amt3 > 0.0f) {
-        if (want3)
-            s3d_box_mask(sc, bgrx, layers, ui_z);
+        int changed = 0;
+        const uint8_t *box = want3 ? s3d_box_mask(sc, bgrx, layers, ui_z, &changed) : NULL;
+        if (changed) {
+            bind_tex(0, g.s3.t_box);
+            p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, SCHED_WIDTH, SCHED_HEIGHT, GL_RED_INTEGER,
+                              GL_UNSIGNED_BYTE, box);
+        }
         if (want3 && s3d_render(sc, s, pw, ph, ui_z, scene_amt))
             g.s3.amt = 0.0f;   /* no target: the 2D path from the next frame */
         else
             /* Real depth now: the tilt-shift band only a little, the depth
                term doing most of the blur. */
-            post(s, px, py, pw, ph, ow, oh, offscreen, 0.0f, s->dof_tilt * 0.25f * scene_amt,
-                 0.9f * scene_amt, osd_alpha, 1, amt3);
+            post(s, px, py, pw, ph, ow, oh, offscreen, 0.0f, S3D_DOF_TILT * s->dof_tilt * scene_amt,
+                 S3D_DOF_DEPTH * scene_amt, osd_alpha, 1, amt3);
     }
     prof.frame[prof.slot] = g.frame;
     prof.submit_ms[prof.slot] = ms_since(tc);

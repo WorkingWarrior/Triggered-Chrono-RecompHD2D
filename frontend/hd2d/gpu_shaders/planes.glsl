@@ -14,7 +14,8 @@ bool behindValid(vec4 m) { return int(m.a * 31.0 + 0.5) >= 16; }
 // back = the background plane (rgb), a = foreground coverage; mat = uMat
 // there. scale: output pixels per console pixel.
 //
-// tilt: focus x, y (0..1, 0 the top), enlargement (0: off). The foreground is
+// tilt: focus x, y (0..1, 0 the top), enlargement (0: off; < 0: the picture
+// is the 3D one, at its size already and all in one plane). The foreground is
 // drawn slightly enlarged about the focus, so it shifts away from it in
 // proportion to its distance. Where it moves off, the background plane
 // shows; it never covers UI or what was in front of it.
@@ -25,7 +26,7 @@ void planes(vec2 uv, vec2 scale, vec3 tilt, out vec4 scene, out vec4 back, out v
     vec2 suv = sharpUV(uv, size, scale);
     vec4 front = texture(uLit, suv);
     vec4 b = texture(uLitBack, suv);
-    bool here = classOf(mat) == C_FORE;
+    bool here = tilt.z >= 0.0 && classOf(mat) == C_FORE;
     if (tilt.z <= 0.0) {
         scene = front;
         back = vec4(b.rgb, here ? 1.0 : 0.0);

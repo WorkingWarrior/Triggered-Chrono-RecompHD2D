@@ -3,19 +3,34 @@
  *
  * The SDL_GPU backend (hd2d_gpu.h). Each frame is laid out for the size its
  * swapchain texture has (SDL remakes the swapchain when the window is
- * resized); only the targets sized from the picture are remade here, for the picture's size. */
+ * resized); only the targets sized from the picture are remade here, for the
+ * picture's size.
+ *
+ * The 3D diorama so far: a field map's floors, walls and roofs with the
+ * camera, a depth buffer and the UI over them (draw_scene), in the hd2d3d
+ * look. A view it can't draw whole yet stays 2D (scene3d_ready). */
 #include "hd2d_gpu.h"
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "hd2d.h"
 #include "hd2d_frame.h"
 #include "hd2d_gpu_spv.h"   /* tools/embed_spirv.py */
 #include "osd_text.h"
 
 #define FRAME_BYTES ((Uint32)SCHED_WIDTH * SCHED_HEIGHT * 4)
 #define LAYER_BYTES ((Uint32)SCHED_WIDTH * SCHED_HEIGHT)
+#define VRAM_BYTES  65536u
+#define PAL_BYTES   (256u * 4)
+/* The upload buffer: the frame and its behind G-buffer, then the 3D view's
+   VRAM, palette and box mask. */
+#define VRAM_AT     (2 * (FRAME_BYTES + LAYER_BYTES))
+#define PAL_AT      (VRAM_AT + VRAM_BYTES)
+#define BOX_AT      (PAL_AT + PAL_BYTES)
+#define UPLOAD_BYTES (BOX_AT + LAYER_BYTES)
 #define LIT_FORMAT SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
 #define MAT_FORMAT SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM
 #define SHOT_FORMAT SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM
@@ -37,6 +52,16 @@ typedef struct {
     float amount[4], light_dir[4], key[4], ambient[4], haze[4];
     Sint32 misc[4];
 } layers_params;
+
+/* scene3d.frag's; the camera's matrix is the vertex shader's block. */
+typedef struct {
+    float light[4], key[4], ambient[4], eye[4], cam[4], fog[4], depth[4], misc[4];
+} scene3d_params;
+
+typedef struct {
+    float pic[2];
+    Sint32 ui_z, pad;
+} ui3d_params;
 
 typedef struct {
     float size[2], pic[2];
@@ -70,6 +95,21 @@ static struct {
     SDL_GPUGraphicsPipeline *p_emit, *p_gauss, *p_layers, *p_coc, *p_dofblur, *p_bright;
     SDL_GPUGraphicsPipeline *p_bright2;   /* with the plain copy too */
     SDL_GPUGraphicsPipeline *p_window, *p_shot;
+    /* The 3D diorama; p_ui3d NULL: it can't be made, the 2D view stands in. */
+    SDL_GPUGraphicsPipeline *p_scene3d, *p_ui3d;
+    SDL_GPUTextureFormat depth_format;
+    SDL_GPUTexture *t_vram, *t_cgram, *t_box;
+    SDL_GPUTexture *t3_lit, *t3_mat, *t3_depth;   /* pic3_w x pic3_h */
+    int pic3_w, pic3_h;
+    SDL_GPUBuffer *mesh_v, *mesh_i;
+    Uint32 mesh_ni;
+    unsigned mesh_serial;   /* hd2d_scene's, of the mesh in them (0: none) */
+    unsigned said;          /* scene3d_ready's messages printed, a bit each */
+    hd2d_scene scene;
+    int in3d;               /* this frame shows it */
+    struct {
+        SDL_GPUTexture *lit, *mat, *back;   /* what the picture's passes read: 2D or 3D */
+    } p;
     SDL_GPUTexture *t_color, *t_layer, *t_behind, *t_blayer, *t_lit, *t_mat, *t_back, *t_osd;
     SDL_GPUTexture *t_emit[2];   /* the light map, and its blur's scratch */
     /* Depth of field, half the picture's size: the background and foreground
@@ -117,6 +157,14 @@ static SDL_GPUShader *make_shader(const uint32_t *code, size_t size, SDL_GPUShad
                                   .stage = stage, .num_samplers = samplers,
                                   .num_uniform_buffers = uniforms};
     return SDL_CreateGPUShader(g.dev, &ci);
+}
+
+static void release_shaders(SDL_GPUShader *const *s, size_t n)
+{
+    /* (Releasing NULL would replace the error the caller reports.) */
+    for (size_t k = 0; k < n; k++)
+        if (s[k])
+            SDL_ReleaseGPUShader(g.dev, s[k]);
 }
 
 static SDL_GPUGraphicsPipeline *make_pipeline(SDL_GPUShader *vs, SDL_GPUShader *fs,
@@ -174,13 +222,57 @@ static int make_pipelines(void)
         g.p_window = g.p_bright2 ? make_pipeline(vs, present, &swap, 1) : NULL;
         g.p_shot = g.p_window ? make_pipeline(vs, present, &shot, 1) : NULL;
     }
-    /* The pipelines keep what they need. (Releasing NULL would replace the
-       error the caller reports.) */
+    /* The pipelines keep what they need. */
     SDL_GPUShader *made[] = {vs, emit, gauss, layers, coc, dofblur, bright, present};
-    for (size_t k = 0; k < sizeof made / sizeof *made; k++)
-        if (made[k])
-            SDL_ReleaseGPUShader(g.dev, made[k]);
+    release_shaders(made, sizeof made / sizeof *made);
     return g.p_shot ? 0 : -1;
+}
+
+/* The 3D diorama's pipelines and fixed-size textures. */
+static int scene3d_make(void)
+{
+    /* One of the two is always there. */
+    g.depth_format = SDL_GPUTextureSupportsFormat(g.dev, SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
+                                                  SDL_GPU_TEXTURETYPE_2D,
+                                                  SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)
+                         ? SDL_GPU_TEXTUREFORMAT_D32_FLOAT : SDL_GPU_TEXTUREFORMAT_D24_UNORM;
+    const SDL_GPUTextureUsageFlags in = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    if (!(g.t_vram = make_tex(SDL_GPU_TEXTUREFORMAT_R8G8_UNORM, in, 256, 128)) ||
+        !(g.t_cgram = make_tex(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, in, 256, 1)) ||
+        !(g.t_box = make_tex(SDL_GPU_TEXTUREFORMAT_R8_UNORM, in, SCHED_WIDTH, SCHED_HEIGHT)))
+        return -1;
+    SDL_GPUShader *sh[4] = {
+        make_shader(spv_scene3d_vert, sizeof spv_scene3d_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 1),
+        make_shader(spv_scene3d_frag, sizeof spv_scene3d_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1),
+        make_shader(spv_fullscreen_vert, sizeof spv_fullscreen_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0,
+                    0),
+        make_shader(spv_ui3d_frag, sizeof spv_ui3d_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1)};
+    if (sh[0] && sh[1] && sh[2] && sh[3]) {
+        const SDL_GPUTextureFormat fmt[2] = {LIT_FORMAT, MAT_FORMAT};
+        const SDL_GPUColorTargetDescription ct[2] = {{.format = fmt[0]}, {.format = fmt[1]}};
+        const SDL_GPUVertexBufferDescription vb = {.slot = 0, .pitch = sizeof(s3d_vertex)};
+        const SDL_GPUVertexAttribute va[3] = {
+            {.location = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,
+             .offset = offsetof(s3d_vertex, x)},
+            {.location = 1, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2,
+             .offset = offsetof(s3d_vertex, u)},
+            {.location = 2, .format = SDL_GPU_VERTEXELEMENTFORMAT_UINT,
+             .offset = offsetof(s3d_vertex, tile)}};
+        const SDL_GPUGraphicsPipelineCreateInfo ci = {
+            .vertex_shader = sh[0], .fragment_shader = sh[1],
+            .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
+            .vertex_input_state = {.vertex_buffer_descriptions = &vb, .num_vertex_buffers = 1,
+                                   .vertex_attributes = va, .num_vertex_attributes = 3},
+            .depth_stencil_state = {.compare_op = SDL_GPU_COMPAREOP_LESS,
+                                    .enable_depth_test = true, .enable_depth_write = true},
+            .target_info = {.color_target_descriptions = ct, .num_color_targets = 2,
+                            .depth_stencil_format = g.depth_format,
+                            .has_depth_stencil_target = true}};
+        g.p_scene3d = SDL_CreateGPUGraphicsPipeline(g.dev, &ci);
+        g.p_ui3d = g.p_scene3d ? make_pipeline(sh[2], sh[3], fmt, 2) : NULL;
+    }
+    release_shaders(sh, 4);
+    return g.p_ui3d ? 0 : -1;
 }
 
 static void describe(void)
@@ -216,7 +308,7 @@ int hd2d_gpu_init(SDL_Window *win)
     const SDL_GPUTextureUsageFlags in = SDL_GPU_TEXTUREUSAGE_SAMPLER,
                                    target = in | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
     SDL_GPUTransferBufferCreateInfo tb = {.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
-                                          .size = 2 * (FRAME_BYTES + LAYER_BYTES)};
+                                          .size = UPLOAD_BYTES};
     if (!(g.t_color = make_tex(SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, in, SCHED_WIDTH, SCHED_HEIGHT)) ||
         !(g.t_layer = make_tex(SDL_GPU_TEXTUREFORMAT_R8_UNORM, in, SCHED_WIDTH, SCHED_HEIGHT)) ||
         !(g.t_behind = make_tex(SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, in, SCHED_WIDTH, SCHED_HEIGHT)) ||
@@ -230,6 +322,8 @@ int hd2d_gpu_init(SDL_Window *win)
         !(g.linear = make_sampler(SDL_GPU_FILTER_LINEAR)) ||
         !(g.upload = SDL_CreateGPUTransferBuffer(g.dev, &tb)))
         goto bad;
+    if (scene3d_make())
+        fprintf(stderr, "hd2d_gpu: no 3D diorama, its looks stay 2D: %s\n", SDL_GetError());
     describe();
     return 0;
 bad:
@@ -252,6 +346,36 @@ static void targets_free(void)
     memset(g.t_eighth, 0, sizeof g.t_eighth);
     memset(g.t_soft, 0, sizeof g.t_soft);
     g.pic_w = g.pic_h = 0;
+}
+
+static void scene3d_targets_free(void)
+{
+    SDL_GPUTexture *t[] = {g.t3_lit, g.t3_mat, g.t3_depth};
+    for (size_t k = 0; k < sizeof t / sizeof *t; k++)
+        if (t[k])
+            SDL_ReleaseGPUTexture(g.dev, t[k]);
+    g.t3_lit = g.t3_mat = g.t3_depth = NULL;
+    g.pic3_w = g.pic3_h = 0;
+}
+
+/* The 3D view's targets, made when it first draws. */
+static int scene3d_resize(int pw, int ph)
+{
+    if (pw == g.pic3_w && ph == g.pic3_h)
+        return 0;
+    scene3d_targets_free();
+    const SDL_GPUTextureUsageFlags use =
+        SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    if (!(g.t3_lit = make_tex(LIT_FORMAT, use, pw, ph)) ||
+        !(g.t3_mat = make_tex(MAT_FORMAT, use, pw, ph)) ||
+        !(g.t3_depth = make_tex(g.depth_format, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, pw,
+                                ph))) {
+        scene3d_targets_free();
+        return -1;
+    }
+    g.pic3_w = pw;
+    g.pic3_h = ph;
+    return 0;
 }
 
 static int part(int size, int div) { return size / div < 1 ? 1 : size / div; }
@@ -292,6 +416,14 @@ void hd2d_gpu_shutdown(void)
         for (size_t k = 0; k < sizeof t / sizeof *t; k++)
             SDL_ReleaseGPUTexture(g.dev, t[k]);
         targets_free();
+        scene3d_targets_free();
+        SDL_ReleaseGPUTexture(g.dev, g.t_vram);
+        SDL_ReleaseGPUTexture(g.dev, g.t_cgram);
+        SDL_ReleaseGPUTexture(g.dev, g.t_box);
+        SDL_ReleaseGPUBuffer(g.dev, g.mesh_v);
+        SDL_ReleaseGPUBuffer(g.dev, g.mesh_i);
+        SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_scene3d);
+        SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_ui3d);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_emit);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_gauss);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_layers);
@@ -424,8 +556,8 @@ static int bright(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f, SDL_GPUTexture
     bright_params bp = {.size = {(float)w, (float)h}, .pic = {(float)pw, (float)ph},
                         .threshold = threshold};
     tilt_params(f, bp.tilt);
-    SDL_GPUTextureSamplerBinding in[3] = {{src, g.linear}, {g.t_mat, g.nearest},
-                                          {g.t_back, g.linear}};
+    SDL_GPUTextureSamplerBinding in[3] = {{src, g.linear}, {g.p.mat, g.nearest},
+                                          {g.p.back, g.linear}};
     SDL_GPUColorTargetInfo ct[2] = {{.texture = dst, .load_op = SDL_GPU_LOADOP_DONT_CARE,
                                      .store_op = SDL_GPU_STOREOP_STORE},
                                     {.texture = plain, .load_op = SDL_GPU_LOADOP_DONT_CARE,
@@ -459,8 +591,8 @@ static int depth_of_field(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
             to[k][i].store_op = SDL_GPU_STOREOP_STORE;
         }
     }
-    SDL_GPUTextureSamplerBinding in[3] = {{g.t_lit, g.linear}, {g.t_back, g.linear},
-                                          {g.t_mat, g.nearest}};
+    SDL_GPUTextureSamplerBinding in[3] = {{g.p.lit, g.linear}, {g.p.back, g.linear},
+                                          {g.p.mat, g.nearest}};
     if (draw(cmd, g.p_coc, to[0], 2, in, 3, &cp, sizeof cp))
         return -1;
     for (int k = 0; k < 2; k++) {
@@ -484,7 +616,7 @@ static int bloom_and_sides(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
         return 0;
     /* t_quarter[1], the bloom blur's scratch, holds the plain copy until the
        soft copy is made; without bloom there is only that copy. */
-    if (bright(cmd, f, g.t_lit, g.t_quarter[0], f->effects && sides ? g.t_quarter[1] : NULL, qw,
+    if (bright(cmd, f, g.p.lit, g.t_quarter[0], f->effects && sides ? g.t_quarter[1] : NULL, qw,
                qh, f->pw, f->ph, f->effects ? f->bloom_threshold : -1.0f))
         return -1;
     if (sides) {
@@ -506,11 +638,171 @@ static int bloom_and_sides(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
 
 static int has_behind(const hd2d_source *s) { return s->behind && s->behind_layers; }
 
+/* Say once per run and reason why hd2d3d shows what it does. */
+static void scene3d_say(int bit, const char *what)
+{
+    if (!(g.said >> bit & 1))
+        fprintf(stderr, "hd2d_gpu: hd2d3d: %s\n", what);
+    g.said |= 1u << bit;
+}
+
+/* Whether the frame is a 3D view this backend can draw, g.scene then
+   describes it. What it can't draw yet stays the 2D view. */
+static int scene3d_ready(const hd2d_source *s, const hd2d_frame *f)
+{
+    if (!g.p_ui3d || hd2d_preset() != HD2D_3D || !s->st ||
+        !hd2d_scene_begin(s->bgrx, s->layers, s->st, f, &g.scene))
+        return 0;
+    if (g.scene.sc->mode != CT_SCENE_FIELD) {
+        scene3d_say(0, "the world map isn't ported yet: 2D view");
+        return 0;
+    }
+    if (!g.scene.map->ni)
+        return 0;
+    if (g.scene.n_sprites) {
+        /* CT_HD2D_GPU_3D=map: show the map without them, to look at it. */
+        const char *e = getenv("CT_HD2D_GPU_3D");
+        if (!e || strcmp(e, "map")) {
+            scene3d_say(1, "sprites aren't ported yet: 2D view while any are on screen");
+            return 0;
+        }
+        scene3d_say(2, "map in 3D, its sprites left out (CT_HD2D_GPU_3D=map)");
+    }
+    if (scene3d_resize(f->pw, f->ph)) {
+        scene3d_say(3, "no memory for its targets: 2D view");
+        return 0;
+    }
+    scene3d_say(4, "drawing the map in 3D");
+    return 1;
+}
+
 static void frame_begin(const hd2d_source *s, int w, int h, int offscreen, hd2d_frame *f)
 {
     hd2d_frame_begin(s->bgrx, s->layers, s->st, w, h, offscreen, f);
     if (!has_behind(s))
         f->tilt = 0.0f;   /* nothing to reveal */
+    g.in3d = scene3d_ready(s, f);
+    if (g.in3d) {
+        f->tilt = -1.0f;   /* planes.glsl: one plane */
+        f->dof_tilt = g.scene.dof_tilt;
+        f->dof_depth = g.scene.dof_depth;
+    }
+}
+
+/* The map's mesh into buffers of its size, when it is another one. */
+static int mesh_upload(SDL_GPUCopyPass *cp)
+{
+    const s3d_mesh *m = g.scene.map;
+    if (g.mesh_serial == g.scene.map_serial)
+        return 0;
+    Uint32 nv = (Uint32)m->nv * (Uint32)sizeof *m->v, ni = (Uint32)m->ni * (Uint32)sizeof *m->idx;
+    SDL_ReleaseGPUBuffer(g.dev, g.mesh_v);   /* (freed once no frame uses them) */
+    SDL_ReleaseGPUBuffer(g.dev, g.mesh_i);
+    g.mesh_serial = 0;
+    g.mesh_v = SDL_CreateGPUBuffer(g.dev, &(SDL_GPUBufferCreateInfo){
+                                              .usage = SDL_GPU_BUFFERUSAGE_VERTEX, .size = nv});
+    g.mesh_i = SDL_CreateGPUBuffer(g.dev, &(SDL_GPUBufferCreateInfo){
+                                              .usage = SDL_GPU_BUFFERUSAGE_INDEX, .size = ni});
+    SDL_GPUTransferBufferCreateInfo ci = {.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+                                          .size = nv + ni};
+    SDL_GPUTransferBuffer *b = g.mesh_v && g.mesh_i ? SDL_CreateGPUTransferBuffer(g.dev, &ci) : NULL;
+    uint8_t *p = b ? SDL_MapGPUTransferBuffer(g.dev, b, false) : NULL;
+    if (p) {
+        memcpy(p, m->v, nv);
+        memcpy(p + nv, m->idx, ni);
+        SDL_UnmapGPUTransferBuffer(g.dev, b);
+        SDL_UploadToGPUBuffer(cp, &(SDL_GPUTransferBufferLocation){.transfer_buffer = b},
+                              &(SDL_GPUBufferRegion){.buffer = g.mesh_v, .size = nv}, false);
+        SDL_UploadToGPUBuffer(cp, &(SDL_GPUTransferBufferLocation){.transfer_buffer = b, .offset = nv},
+                              &(SDL_GPUBufferRegion){.buffer = g.mesh_i, .size = ni}, false);
+        g.mesh_ni = (Uint32)m->ni;
+        g.mesh_serial = g.scene.map_serial;
+    }
+    if (b)
+        SDL_ReleaseGPUTransferBuffer(g.dev, b);
+    return p ? 0 : -1;
+}
+
+static void vec4_of(float *o, const float *v) { memcpy(o, v, 3 * sizeof *o); }
+
+/* 1, for a 3D view: the map's surfaces with the camera and a depth buffer
+   into t3_lit and t3_mat, then the UI flat over them (hd2d.c's s3d_render). */
+static int draw_scene(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
+{
+    const hd2d_scene *s = &g.scene;
+    /* OpenGL's clip space, y down, z -w..w, to SDL_GPU's: y up, z 0..w. */
+    float mvp[16];
+    for (int c = 0; c < 4; c++) {
+        const float *m = &s->mvp[c * 4];
+        mvp[c * 4 + 0] = m[0];
+        mvp[c * 4 + 1] = -m[1];
+        mvp[c * 4 + 2] = 0.5f * (m[2] + m[3]);
+        mvp[c * 4 + 3] = m[3];
+    }
+    scene3d_params sp = {.cam = {(float)s->sc->camera_x, (float)s->sc->camera_y}};
+    vec4_of(sp.light, s->light);
+    vec4_of(sp.key, s->key);
+    vec4_of(sp.ambient, s->ambient);
+    vec4_of(sp.eye, s->eye);
+    vec4_of(sp.misc, s->misc);
+    memcpy(sp.fog, s->fog, sizeof sp.fog);
+    memcpy(sp.depth, s->depth, sizeof sp.depth);
+
+    const SDL_FColor around = {s->around[0], s->around[1], s->around[2], 1.0f};
+    SDL_GPUColorTargetInfo ct[2] = {
+        {.texture = g.t3_lit, .clear_color = around, .load_op = SDL_GPU_LOADOP_CLEAR,
+         .store_op = SDL_GPU_STOREOP_STORE, .cycle = true},
+        {.texture = g.t3_mat, .clear_color = around, .load_op = SDL_GPU_LOADOP_CLEAR,
+         .store_op = SDL_GPU_STOREOP_STORE, .cycle = true}};
+    const SDL_GPUDepthStencilTargetInfo dt = {
+        .texture = g.t3_depth, .clear_depth = 1.0f, .load_op = SDL_GPU_LOADOP_CLEAR,
+        .store_op = SDL_GPU_STOREOP_DONT_CARE, .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE,
+        .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE, .cycle = true};
+    SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cmd, ct, 2, &dt);
+    if (!rp)
+        return -1;
+    const SDL_GPUTextureSamplerBinding tex[3] = {{g.t_vram, g.nearest}, {g.t_cgram, g.nearest},
+                                                 {g.t_emit[0], g.linear}};
+    SDL_BindGPUGraphicsPipeline(rp, g.p_scene3d);
+    SDL_BindGPUVertexBuffers(rp, 0, &(SDL_GPUBufferBinding){.buffer = g.mesh_v}, 1);
+    SDL_BindGPUIndexBuffer(rp, &(SDL_GPUBufferBinding){.buffer = g.mesh_i},
+                           SDL_GPU_INDEXELEMENTSIZE_32BIT);
+    SDL_BindGPUFragmentSamplers(rp, 0, tex, 3);
+    SDL_PushGPUVertexUniformData(cmd, 0, mvp, sizeof mvp);
+    SDL_PushGPUFragmentUniformData(cmd, 0, &sp, sizeof sp);
+    SDL_DrawGPUIndexedPrimitives(rp, g.mesh_ni, 1, 0, 0, 0);
+    SDL_EndGPURenderPass(rp);
+
+    for (int k = 0; k < 2; k++) {
+        ct[k].load_op = SDL_GPU_LOADOP_LOAD;
+        ct[k].cycle = false;
+    }
+    const ui3d_params up = {.pic = {(float)f->pw, (float)f->ph}, .ui_z = f->ui_z};
+    const SDL_GPUTextureSamplerBinding ui[3] = {{g.t_color, g.nearest}, {g.t_layer, g.nearest},
+                                                {g.t_box, g.nearest}};
+    return draw(cmd, g.p_ui3d, ct, 2, ui, 3, &up, sizeof up);
+}
+
+/* 1: classify and light, at the console's size (hd2d.c's light_pass). */
+static int light_layers(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
+{
+    layers_params lp = {.amount = {f->relief, f->shadow, f->ao, f->rim},
+                        .light_dir = {-0.5f, -0.65f, 0.58f, f->point_light},
+                        .key = {0.55f, 0.51f, 0.44f, 0},
+                        .ambient = {0.47f, 0.5f, 0.58f, 0},
+                        .haze = {0.75f, 0.82f, 0.95f, f->haze},
+                        .misc = {f->ui_z, 3, 4, 0}};
+    SDL_GPUColorTargetInfo gbuf[3] = {
+        {.texture = g.t_lit, .load_op = SDL_GPU_LOADOP_DONT_CARE, .store_op = SDL_GPU_STOREOP_STORE,
+         .cycle = true},
+        {.texture = g.t_mat, .load_op = SDL_GPU_LOADOP_DONT_CARE, .store_op = SDL_GPU_STOREOP_STORE,
+         .cycle = true},
+        {.texture = g.t_back, .load_op = SDL_GPU_LOADOP_DONT_CARE, .store_op = SDL_GPU_STOREOP_STORE,
+         .cycle = true}};
+    SDL_GPUTextureSamplerBinding in[5] = {{g.t_color, g.nearest}, {g.t_layer, g.nearest},
+                                          {g.t_emit[0], g.linear}, {g.t_behind, g.nearest},
+                                          {g.t_blayer, g.nearest}};
+    return draw(cmd, g.p_layers, gbuf, 3, in, 5, &lp, sizeof lp);
 }
 
 /* Record the whole frame, into out. The caller submits cmd whatever this returns. */
@@ -528,6 +820,15 @@ static int record(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL_
     memcpy(p + FRAME_BYTES, s->layers, LAYER_BYTES);
     memcpy(p + behind_at, have_behind ? s->behind : s->bgrx, FRAME_BYTES);
     memcpy(p + behind_at + FRAME_BYTES, have_behind ? s->behind_layers : s->layers, LAYER_BYTES);
+    if (g.in3d) {
+        uint8_t *v = p + VRAM_AT;
+        for (Uint32 k = 0; k < VRAM_BYTES / 2; k++) {
+            v[2 * k] = (uint8_t)g.scene.sc->vram[k];
+            v[2 * k + 1] = (uint8_t)(g.scene.sc->vram[k] >> 8);
+        }
+        memcpy(p + PAL_AT, g.scene.palette, PAL_BYTES);
+        memcpy(p + BOX_AT, g.scene.box, LAYER_BYTES);
+    }
     SDL_UnmapGPUTransferBuffer(g.dev, g.upload);
     SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
     if (!cp)
@@ -538,30 +839,26 @@ static int record(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL_
     copy_to(cp, g.upload, behind_at + FRAME_BYTES, g.t_blayer, SCHED_WIDTH, SCHED_HEIGHT);
     if (f->osd_text)
         osd_upload(cp, f->osd_text);
+    int bad = 0;
+    if (g.in3d) {
+        copy_to(cp, g.upload, VRAM_AT, g.t_vram, 256, 128);
+        copy_to(cp, g.upload, PAL_AT, g.t_cgram, 256, 1);
+        copy_to(cp, g.upload, BOX_AT, g.t_box, SCHED_WIDTH, SCHED_HEIGHT);
+        bad = mesh_upload(cp);
+    }
     SDL_EndGPUCopyPass(cp);
+    if (bad)
+        return -1;
 
     if (light_map(cmd, f->ui_z))
         return -1;
 
-    /* 1: classify and light, at the console's size (hd2d.c's light_pass). */
-    layers_params lp = {.amount = {f->relief, f->shadow, f->ao, f->rim},
-                        .light_dir = {-0.5f, -0.65f, 0.58f, f->point_light},
-                        .key = {0.55f, 0.51f, 0.44f, 0},
-                        .ambient = {0.47f, 0.5f, 0.58f, 0},
-                        .haze = {0.75f, 0.82f, 0.95f, f->haze},
-                        .misc = {f->ui_z, 3, 4, 0}};
-    SDL_GPUColorTargetInfo gbuf[3] = {
-        {.texture = g.t_lit, .load_op = SDL_GPU_LOADOP_DONT_CARE, .store_op = SDL_GPU_STOREOP_STORE,
-         .cycle = true},
-        {.texture = g.t_mat, .load_op = SDL_GPU_LOADOP_DONT_CARE, .store_op = SDL_GPU_STOREOP_STORE,
-         .cycle = true},
-        {.texture = g.t_back, .load_op = SDL_GPU_LOADOP_DONT_CARE, .store_op = SDL_GPU_STOREOP_STORE,
-         .cycle = true}};
-    SDL_GPUTextureSamplerBinding in[5] = {{g.t_color, g.nearest}, {g.t_layer, g.nearest},
-                                          {g.t_emit[0], g.linear}, {g.t_behind, g.nearest},
-                                          {g.t_blayer, g.nearest}};
-    if (draw(cmd, g.p_layers, gbuf, 3, in, 5, &lp, sizeof lp))
+    /* 1: the picture, flat or in 3D; the passes below read either. */
+    if (g.in3d ? draw_scene(cmd, f) : light_layers(cmd, f))
         return -1;
+    g.p.lit = g.in3d ? g.t3_lit : g.t_lit;
+    g.p.mat = g.in3d ? g.t3_mat : g.t_mat;
+    g.p.back = g.in3d ? g.t3_lit : g.t_back;
 
     if (targets_resize(f->pw, f->ph) ||
         (f->effects && depth_of_field(cmd, f)) || bloom_and_sides(cmd, f))
@@ -580,13 +877,13 @@ static int record(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL_
     tilt_params(f, pp.tilt);
     SDL_GPUColorTargetInfo ct = {.texture = out, .load_op = SDL_GPU_LOADOP_DONT_CARE,
                                  .store_op = SDL_GPU_STOREOP_STORE};
-    SDL_GPUTextureSamplerBinding pic[10] = {{g.t_lit, g.linear}, {g.t_mat, g.nearest},
+    SDL_GPUTextureSamplerBinding pic[10] = {{g.p.lit, g.linear}, {g.p.mat, g.nearest},
                                            {g.t_color, g.nearest},
                                            {g.t_osd ? g.t_osd : g.t_mat, g.nearest},
                                            {g.t_quarter[0], g.linear},
                                            {f->bloom_quarter_only ? g.t_quarter[0]
                                                                   : g.t_eighth[0], g.linear},
-                                           {g.t_back, g.linear}, {g.t_half[0], g.linear},
+                                           {g.p.back, g.linear}, {g.t_half[0], g.linear},
                                            {g.t_fgh[0], g.linear}, {g.t_soft[0], g.linear}};
     return draw(cmd, pipe, &ct, 1, pic, 10, &pp, sizeof pp);
 }

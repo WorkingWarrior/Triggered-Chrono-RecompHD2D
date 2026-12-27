@@ -3,17 +3,20 @@
  *
  * What hd2d.c works out on the CPU for a frame, for a backend other than its
  * own OpenGL one (hd2d_gpu.c): the look's settings, the scene analysis eased
- * across frames, the picture's rectangle and the on-screen message. */
+ * across frames, the picture's rectangle and the on-screen message; and for
+ * a map view in a 3D look, its geometry, camera and light. */
 #ifndef HD2D_FRAME_H
 #define HD2D_FRAME_H
 
 #include <stdint.h>
 
+#include "scene3d.h"
 #include "sched.h"
 
 typedef struct {
     int px, py, pw, ph;               /* the picture in the output, top-left origin */
     int ui_z;                         /* z level that is UI, -1: none */
+    float scene_amt;                  /* share of the scene effects, 0..1 (0: menus, or no effects) */
     float relief, shadow, ao, rim, haze, point_light;   /* scaled by the scene's share of the picture */
     float exposure, saturation, contrast, vignette, grain, split;
     float bloom, bloom_threshold;
@@ -32,5 +35,24 @@ typedef struct {
 /* Once per rendered frame; offscreen as hd2d_render's. */
 void hd2d_frame_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st,
                       int ow, int oh, int offscreen, hd2d_frame *f);
+
+/* The 3D diorama's view of the scene (hd2d_set_scene) for the frame f. */
+typedef struct {
+    const ct_scene *sc;               /* mode, VRAM; the rest only for CT_SCENE_FIELD: */
+    const s3d_mesh *map;
+    unsigned map_serial;              /* another number: another mesh */
+    int n_sprites;                    /* sprite quads the scene shows (not in map) */
+    uint8_t palette[256 * 4];         /* CGRAM, RGBA8 */
+    const uint8_t *box;               /* per console pixel: 1 if it goes over the 3D picture as the UI does */
+    float mvp[16];                    /* the camera; column-major, OpenGL's clip space, y down */
+    float eye[3];
+    float light[3], key[3], ambient[3], around[3], fog[4], depth[4], misc[3];   /* hd2d.c's s3d_look */
+    float dof_tilt, dof_depth;        /* in place of the frame's */
+} hd2d_scene;
+
+/* After hd2d_frame_begin: 1 with o filled (valid until the next call) if the
+   look draws this frame's scene in 3D, else 0. */
+int hd2d_scene_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st,
+                     const hd2d_frame *f, hd2d_scene *o);
 
 #endif
