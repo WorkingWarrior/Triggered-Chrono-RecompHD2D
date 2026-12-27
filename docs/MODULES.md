@@ -122,8 +122,9 @@ exports change nothing a state holds.
   for both the CMake-built and the script-built `-march=native` module.
 - The module exports `ct_module_get`, and optionally `ct_module_pose` (a field object's
   whole frame for asset packs, runtime/module.h; found by name, so an engine and a module
-  without it still fit, and the ABI is unchanged). The loader checks the module ABI and the
-  struct layouts before installing the tables.
+  without it still fit, and the ABI is unchanged). Likewise `ct_module_text_loaded`: a save
+  state was loaded, so what the module noted of the text on the screen no longer holds. The
+  loader checks the module ABI and the struct layouts before installing the tables.
 - `ct_boot_engine` contains no generated functions (checked with
   `nm build/ct_boot_engine | grep ' f_'`).
 

@@ -213,6 +213,12 @@ typedef struct {
    Returns 0 with out filled (n_lines may be 0), or -1 when the module
    can't say. */
 typedef int (*ct_module_text_fn)(ct_text *out);
+/* Module export ct_module_text_loaded (optional, found by name, no ABI
+   change): a save state has just been loaded. What the module noted while
+   the text was drawn is about another moment, so it must not give it any
+   more: a line whose beginning it hasn't seen since has n = 0, and keeps
+   the console's glyphs. */
+typedef void (*ct_module_text_loaded_fn)(void);
 /* Poses (optional, no ABI change: a module without it has none). A pose
    is one object's whole animation frame as the game assembles it, keyed
    so that the same picture has the same key on any map and in any object
@@ -277,6 +283,8 @@ int ct_music_events(ct_music_event *out, int max);
 void ct_text_set_source(ct_module_text_fn fn);
 int ct_text_available(void);
 int ct_text_capture(ct_text *out);
+void ct_text_set_loaded(ct_module_text_loaded_fn fn);   /* NULL: none */
+void ct_text_state_loaded(void);   /* savestate_load calls it */
 /* The pose source: ct_module_load finds the module's ct_module_pose, a
    static build sets the game's ct_game_pose (NULL: none). ct_scene_pose
    asks it about object obj of the last ct_scene_capture; -1 without one. */

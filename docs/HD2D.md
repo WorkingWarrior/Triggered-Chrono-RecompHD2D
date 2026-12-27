@@ -114,6 +114,8 @@ also after a fallback because no Vulkan device could be opened.
   the middle of a crossfade weren't tried.
 - **HD text** ([below](#hd-text)) works as in OpenGL, in the 2D and the 3D looks, and in
   screenshots.
+  Commit `7faf770` on the RX 9070: the game's own dialogue is in the font in `hd2d` and in
+  `deck3d` at 67%.
 - **Not ported:** asset packs' art, the touch overlay, `--log-gpu`.
 
 The code is `frontend/hd2d/hd2d_gpu.c`; its shaders are in `frontend/hd2d/gpu_shaders/`.
@@ -631,6 +633,10 @@ grade see an empty box. The lines are found on the screen from the provenance G-
 as asset packs' tiles are. With no font, the pass is as before (one branch not taken).
 In the 3D diorama the dialogue box's window is part of BG1, which the 3D scene replaces;
 the renderer lays the box's tiles flat over the scene (below), and the text over them.
+The characters come from the game module as the game draws them, and aren't in a save
+state: after a load, a line begun before it keeps the console's glyphs, and a line drawn
+from its start is in the font (`game/ct/text.c`, `ct_module_text_loaded` in
+`runtime/module.h`).
 
 ## Limits and next steps
 

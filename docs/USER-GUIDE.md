@@ -455,6 +455,8 @@ A bold weight reads best.
 Each word starts where the console starts it, so the lines break where the game breaks
 them. The text keeps the game's colors and fades with the screen. A character your font
 doesn't have (the game's music note or heart, say) is drawn by the console as before.
+After loading a save state (or rewinding) in the middle of a dialogue, the lines already
+begun keep the console's letters; the next line or page is in your font again.
 `hd_font=none` (or deleting the line) turns HD text off.
 
 HD text needs the GL renderer or SDL_GPU (`--hd2d-backend sdlgpu`): without `--hd2d` the

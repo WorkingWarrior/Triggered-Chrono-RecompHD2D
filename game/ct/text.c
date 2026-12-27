@@ -29,6 +29,13 @@
  * Dialog_BuildTextAreaTilemap ($C02B78) lays out in that order. The
  * glyphs are color 3 with a shadow of color 1 of BG3's palette 2.
  *
+ * The notes are this process's, not the console's: a save state doesn't
+ * hold them, and one loaded in the middle of a page brings lines whose
+ * glyphs were drawn unseen. Loading one drops the notes, and a line is
+ * given only if it was seen from its first glyph with none missed. Any
+ * other is given empty, which leaves the console's glyphs on the screen,
+ * until the box draws that line anew.
+ *
  * The character for each glyph code is the game's text encoding (which
  * code is which letter), not its font: the glyphs themselves are drawn
  * from the ROM only by the console. */
@@ -40,6 +47,7 @@
 
 int ct_patch_text_glyph(CPU *cpu);
 int ct_game_text(ct_text *out);
+void ct_game_text_loaded(void);
 
 enum {
     T_CANVAS = 0x0210,    /* WRAM: long pointer to the canvas */
@@ -79,6 +87,24 @@ static uint32_t to_unicode(uint8_t code)
     return i < sizeof punct / sizeof punct[0] ? punct[i] : 0;
 }
 
+/* A state was loaded (module.h): the lines noted are another moment's. */
+void ct_game_text_loaded(void) { memset(lines, 0, sizeof lines); }
+
+static uint8_t advance(uint8_t code)
+{
+    return code >= 0xA0 ? bus_rom()[WIDTHS + code - 0xA0] : 0;
+}
+
+/* Is the glyph about to be drawn the one after line l's last noted? A
+   missed one (drawn before a load, or by the interpreter) leaves both the
+   count and the pen elsewhere; the pen alone may be moved by the string. */
+static int follows(unsigned l, const uint8_t *w)
+{
+    unsigned n = lines[l].n;
+    return n && (w[T_COUNT] == n ||
+                 w[T_PEN] == (uint8_t)(lines[l].x[n - 1] + advance(lines[l].code[n - 1])));
+}
+
 int ct_patch_text_glyph(CPU *cpu)
 {
     (void)cpu;
@@ -91,6 +117,11 @@ int ct_patch_text_glyph(CPU *cpu)
         if (l == 0)
             memset(lines, 0, sizeof lines);
         lines[l].n = 0;
+    } else if (!follows(l, w)) {   /* its beginning is unknown: the console's glyphs */
+        if (l == 0)
+            memset(lines, 0, sizeof lines);
+        lines[l].n = 0;
+        return 0;
     }
     if (lines[l].n < CT_TEXT_GLYPHS) {
         lines[l].code[lines[l].n] = w[T_CODE];
@@ -102,7 +133,6 @@ int ct_patch_text_glyph(CPU *cpu)
 
 int ct_game_text(ct_text *out)
 {
-    const uint8_t *rom = bus_rom();
     out->layer = 2;   /* BG3 */
     out->fg = 3;
     out->shadow = 1;
@@ -123,7 +153,7 @@ int ct_game_text(ct_text *out)
             uint8_t code = lines[l].code[k];
             o->g[k].ch = to_unicode(code);
             o->g[k].x = lines[l].x[k];
-            o->g[k].w = code >= 0xA0 ? rom[WIDTHS + code - 0xA0] : 0;
+            o->g[k].w = advance(code);
         }
     }
     return 0;

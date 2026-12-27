@@ -43,3 +43,13 @@ int ct_module_pose(int obj, ct_scene_pose *out, uint8_t *rgba, int max)
 {
     return ct_game_pose ? ct_game_pose(obj, out, rgba, max) : -1;
 }
+
+/* The text's state-load notice (module.h), found by name too. */
+__attribute__((weak)) void ct_game_text_loaded(void);
+__attribute__((visibility("default"))) void ct_module_text_loaded(void);
+
+void ct_module_text_loaded(void)
+{
+    if (ct_game_text_loaded)
+        ct_game_text_loaded();
+}

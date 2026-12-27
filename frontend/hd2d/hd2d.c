@@ -2324,8 +2324,12 @@ static const uint8_t *s3d_box_mask(const ct_scene *sc, const uint8_t *bgrx,
            tile rows of a row with UI pixels (scattered marks are tiles
            the game changed, or color math; a band far from any text is
            the void below a map, which the console fills and the scene
-           doesn't). */
+           doesn't). HD text counts as the UI's: its console pixels are out
+           of the layers. */
         int text_row[29] = {0};
+        for (int y = 0; text_ov.rgba && y < SCHED_HEIGHT; y++)
+            if ((float)y >= text_ov.y && (float)y < text_ov.y + text_ov.ch)
+                text_row[(y + (cy & 7)) >> 3] = 1;
         for (int y = 0; ui_z >= 0 && y < SCHED_HEIGHT; y++) {
             const uint8_t *row = layers + y * SCHED_WIDTH;
             int n = 0;

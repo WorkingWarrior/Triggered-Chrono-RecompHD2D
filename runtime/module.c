@@ -58,6 +58,7 @@ int ct_scene_capture(ct_scene *out)
 
 static const ct_music_hooks *music;
 static ct_module_text_fn text_fn;
+static ct_module_text_loaded_fn text_loaded_fn;
 
 void ct_music_set_source(const ct_music_hooks *hooks)
 {
@@ -77,6 +78,12 @@ int ct_music_events(ct_music_event *out, int max)
 
 void ct_text_set_source(ct_module_text_fn fn) { text_fn = fn; }
 int ct_text_available(void) { return text_fn != NULL; }
+void ct_text_set_loaded(ct_module_text_loaded_fn fn) { text_loaded_fn = fn; }
+void ct_text_state_loaded(void)
+{
+    if (text_loaded_fn)
+        text_loaded_fn();
+}
 int ct_text_capture(ct_text *out)
 {
     out->n_lines = 0;
@@ -126,5 +133,10 @@ int ct_module_load(const char *path, const char **err)
     ct_module_pose_fn pose = NULL;
     memcpy(&pose, &sym, sizeof pose);
     ct_pose_set_source(pose);
+    /* Likewise the text's state-load notice. */
+    sym = dlsym(h, "ct_module_text_loaded");
+    ct_module_text_loaded_fn loaded = NULL;
+    memcpy(&loaded, &sym, sizeof loaded);
+    ct_text_set_loaded(loaded);
     return 0;
 }

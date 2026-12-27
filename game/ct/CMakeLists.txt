@@ -171,6 +171,14 @@ foreach(t mul8 mulaccum divide shifts)
     list(APPEND ct_game_tests c1_math_${t} interp_c1_math_${t})
 endforeach()
 
+# port: HD text's glyph notes across a state load; no game data in it
+add_executable(test_text_capture test/test_text_capture.c text.c)
+target_include_directories(test_text_capture PRIVATE ${CMAKE_SOURCE_DIR}/test
+    ${CMAKE_SOURCE_DIR}/runtime ${CMAKE_SOURCE_DIR}/third_party/snes)
+target_compile_options(test_text_capture PRIVATE ${CT_WARN})
+add_test(NAME text_capture COMMAND test_text_capture)
+list(APPEND ct_game_tests text_capture)
+
 ct_game_exe(test_c1_text test/test_c1_text.c)
 foreach(t format divten reencode)
     add_test(NAME c1_text_${t} COMMAND test_c1_text ${t})
