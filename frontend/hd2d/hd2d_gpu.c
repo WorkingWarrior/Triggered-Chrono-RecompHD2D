@@ -6,8 +6,8 @@
  * resized); only the targets sized from the picture are remade here, for the
  * picture's size.
  *
- * The 3D diorama so far: a field map's floors, walls and roofs with the
- * camera, a depth buffer and the UI over them (draw_scene), in the hd2d3d
+ * The 3D diorama so far: a field map's floors, walls and roofs and the
+ * sprites on it, with the camera, a depth buffer and the UI over them (draw_scene), in the hd2d3d
  * look. A view it can't draw whole yet stays 2D (scene3d_ready). */
 #include "hd2d_gpu.h"
 
@@ -25,6 +25,13 @@
 #define LAYER_BYTES ((Uint32)SCHED_WIDTH * SCHED_HEIGHT)
 #define VRAM_BYTES  65536u
 #define PAL_BYTES   (256u * 4)
+/* An s3d_mesh's buffers, for up to cap quads; ni: indices in them now. */
+typedef struct {
+    SDL_GPUBuffer *v, *i;
+    SDL_GPUTransferBuffer *up;
+    Uint32 cap, ni;
+} gpu_mesh;
+
 /* The upload buffer: the frame and its behind G-buffer, then the 3D view's
    VRAM, palette and box mask. */
 #define VRAM_AT     (2 * (FRAME_BYTES + LAYER_BYTES))
@@ -101,9 +108,9 @@ static struct {
     SDL_GPUTexture *t_vram, *t_cgram, *t_box;
     SDL_GPUTexture *t3_lit, *t3_mat, *t3_depth;   /* pic3_w x pic3_h */
     int pic3_w, pic3_h;
-    SDL_GPUBuffer *mesh_v, *mesh_i;
-    Uint32 mesh_ni;
-    unsigned mesh_serial;   /* hd2d_scene's, of the mesh in them (0: none) */
+    gpu_mesh map, sprites;
+    unsigned mesh_serial;   /* hd2d_scene's, of the mesh in map (0: none) */
+    int no3d;               /* gave up: 2D for the rest of the run */
     unsigned said;          /* scene3d_ready's messages printed, a bit each */
     hd2d_scene scene;
     int in3d;               /* this frame shows it */
@@ -348,6 +355,17 @@ static void targets_free(void)
     g.pic_w = g.pic_h = 0;
 }
 
+static void mesh_free(gpu_mesh *b)
+{
+    if (b->v)
+        SDL_ReleaseGPUBuffer(g.dev, b->v);   /* (freed once no frame uses them) */
+    if (b->i)
+        SDL_ReleaseGPUBuffer(g.dev, b->i);
+    if (b->up)
+        SDL_ReleaseGPUTransferBuffer(g.dev, b->up);
+    memset(b, 0, sizeof *b);
+}
+
 static void scene3d_targets_free(void)
 {
     SDL_GPUTexture *t[] = {g.t3_lit, g.t3_mat, g.t3_depth};
@@ -420,8 +438,8 @@ void hd2d_gpu_shutdown(void)
         SDL_ReleaseGPUTexture(g.dev, g.t_vram);
         SDL_ReleaseGPUTexture(g.dev, g.t_cgram);
         SDL_ReleaseGPUTexture(g.dev, g.t_box);
-        SDL_ReleaseGPUBuffer(g.dev, g.mesh_v);
-        SDL_ReleaseGPUBuffer(g.dev, g.mesh_i);
+        mesh_free(&g.map);
+        mesh_free(&g.sprites);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_scene3d);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_ui3d);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_emit);
@@ -650,7 +668,7 @@ static void scene3d_say(int bit, const char *what)
    describes it. What it can't draw yet stays the 2D view. */
 static int scene3d_ready(const hd2d_source *s, const hd2d_frame *f)
 {
-    if (!g.p_ui3d || hd2d_preset() != HD2D_3D || !s->st ||
+    if (!g.p_ui3d || g.no3d || hd2d_preset() != HD2D_3D || !s->st ||
         !hd2d_scene_begin(s->bgrx, s->layers, s->st, f, &g.scene))
         return 0;
     if (g.scene.sc->mode != CT_SCENE_FIELD) {
@@ -659,20 +677,18 @@ static int scene3d_ready(const hd2d_source *s, const hd2d_frame *f)
     }
     if (!g.scene.map->ni)
         return 0;
-    if (g.scene.n_sprites) {
-        /* CT_HD2D_GPU_3D=map: show the map without them, to look at it. */
-        const char *e = getenv("CT_HD2D_GPU_3D");
-        if (!e || strcmp(e, "map")) {
-            scene3d_say(1, "sprites aren't ported yet: 2D view while any are on screen");
-            return 0;
-        }
-        scene3d_say(2, "map in 3D, its sprites left out (CT_HD2D_GPU_3D=map)");
+    if (!g.scene.sprites) {
+        scene3d_say(1, "no memory for the sprites: 2D view");
+        return 0;
     }
     if (scene3d_resize(f->pw, f->ph)) {
         scene3d_say(3, "no memory for its targets: 2D view");
         return 0;
     }
-    scene3d_say(4, "drawing the map in 3D");
+    if (g.scene.sprites->ni)
+        scene3d_say(4, "3D: drawing the map and its sprites");
+    else
+        scene3d_say(2, "3D: drawing the map, no sprite on screen");
     return 1;
 }
 
@@ -689,43 +705,74 @@ static void frame_begin(const hd2d_source *s, int w, int h, int offscreen, hd2d_
     }
 }
 
-/* The map's mesh into buffers of its size, when it is another one. */
-static int mesh_upload(SDL_GPUCopyPass *cp)
+/* A mesh into b, whose buffers are remade when it doesn't fit. Room for
+   `spare` more quads is made with them. */
+static int mesh_upload(SDL_GPUCopyPass *cp, gpu_mesh *b, const s3d_mesh *m, int spare)
 {
-    const s3d_mesh *m = g.scene.map;
-    if (g.mesh_serial == g.scene.map_serial)
+    const Uint32 quad_v = 4 * sizeof *m->v, quad_i = 6 * sizeof *m->idx;
+    const Uint32 n = (Uint32)m->ni / 6;
+    b->ni = 0;
+    if (!n)
         return 0;
-    Uint32 nv = (Uint32)m->nv * (Uint32)sizeof *m->v, ni = (Uint32)m->ni * (Uint32)sizeof *m->idx;
-    SDL_ReleaseGPUBuffer(g.dev, g.mesh_v);   /* (freed once no frame uses them) */
-    SDL_ReleaseGPUBuffer(g.dev, g.mesh_i);
-    g.mesh_serial = 0;
-    g.mesh_v = SDL_CreateGPUBuffer(g.dev, &(SDL_GPUBufferCreateInfo){
-                                              .usage = SDL_GPU_BUFFERUSAGE_VERTEX, .size = nv});
-    g.mesh_i = SDL_CreateGPUBuffer(g.dev, &(SDL_GPUBufferCreateInfo){
-                                              .usage = SDL_GPU_BUFFERUSAGE_INDEX, .size = ni});
-    SDL_GPUTransferBufferCreateInfo ci = {.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
-                                          .size = nv + ni};
-    SDL_GPUTransferBuffer *b = g.mesh_v && g.mesh_i ? SDL_CreateGPUTransferBuffer(g.dev, &ci) : NULL;
-    uint8_t *p = b ? SDL_MapGPUTransferBuffer(g.dev, b, false) : NULL;
-    if (p) {
-        memcpy(p, m->v, nv);
-        memcpy(p + nv, m->idx, ni);
-        SDL_UnmapGPUTransferBuffer(g.dev, b);
-        SDL_UploadToGPUBuffer(cp, &(SDL_GPUTransferBufferLocation){.transfer_buffer = b},
-                              &(SDL_GPUBufferRegion){.buffer = g.mesh_v, .size = nv}, false);
-        SDL_UploadToGPUBuffer(cp, &(SDL_GPUTransferBufferLocation){.transfer_buffer = b, .offset = nv},
-                              &(SDL_GPUBufferRegion){.buffer = g.mesh_i, .size = ni}, false);
-        g.mesh_ni = (Uint32)m->ni;
+    if (n > b->cap) {
+        mesh_free(b);
+        const Uint32 cap = n + (Uint32)spare;
+        b->v = SDL_CreateGPUBuffer(g.dev, &(SDL_GPUBufferCreateInfo){
+                                              .usage = SDL_GPU_BUFFERUSAGE_VERTEX,
+                                              .size = cap * quad_v});
+        b->i = SDL_CreateGPUBuffer(g.dev, &(SDL_GPUBufferCreateInfo){
+                                              .usage = SDL_GPU_BUFFERUSAGE_INDEX,
+                                              .size = cap * quad_i});
+        b->up = SDL_CreateGPUTransferBuffer(g.dev, &(SDL_GPUTransferBufferCreateInfo){
+                                                       .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+                                                       .size = cap * (quad_v + quad_i)});
+        if (!b->v || !b->i || !b->up) {
+            mesh_free(b);
+            return -1;
+        }
+        b->cap = cap;
+    }
+    /* Cycled: frames still being drawn keep what they were given. */
+    uint8_t *p = SDL_MapGPUTransferBuffer(g.dev, b->up, true);
+    if (!p)
+        return -1;
+    memcpy(p, m->v, n * quad_v);
+    memcpy(p + n * quad_v, m->idx, n * quad_i);
+    SDL_UnmapGPUTransferBuffer(g.dev, b->up);
+    SDL_UploadToGPUBuffer(cp, &(SDL_GPUTransferBufferLocation){.transfer_buffer = b->up},
+                          &(SDL_GPUBufferRegion){.buffer = b->v, .size = n * quad_v}, true);
+    SDL_UploadToGPUBuffer(cp, &(SDL_GPUTransferBufferLocation){.transfer_buffer = b->up,
+                                                               .offset = n * quad_v},
+                          &(SDL_GPUBufferRegion){.buffer = b->i, .size = n * quad_i}, true);
+    b->ni = n * 6;
+    return 0;
+}
+
+/* The map's mesh when it is another one, the sprites' every frame. */
+static int scene3d_upload(SDL_GPUCopyPass *cp)
+{
+    if (g.mesh_serial != g.scene.map_serial) {
+        g.mesh_serial = 0;
+        if (mesh_upload(cp, &g.map, g.scene.map, 0))
+            return -1;
         g.mesh_serial = g.scene.map_serial;
     }
-    if (b)
-        SDL_ReleaseGPUTransferBuffer(g.dev, b);
-    return p ? 0 : -1;
+    return mesh_upload(cp, &g.sprites, g.scene.sprites, 256);
+}
+
+static void mesh_draw(SDL_GPURenderPass *rp, const gpu_mesh *b)
+{
+    if (!b->ni)
+        return;
+    SDL_BindGPUVertexBuffers(rp, 0, &(SDL_GPUBufferBinding){.buffer = b->v}, 1);
+    SDL_BindGPUIndexBuffer(rp, &(SDL_GPUBufferBinding){.buffer = b->i},
+                           SDL_GPU_INDEXELEMENTSIZE_32BIT);
+    SDL_DrawGPUIndexedPrimitives(rp, b->ni, 1, 0, 0, 0);
 }
 
 static void vec4_of(float *o, const float *v) { memcpy(o, v, 3 * sizeof *o); }
 
-/* 1, for a 3D view: the map's surfaces with the camera and a depth buffer
+/* 1, for a 3D view: the map's surfaces and the sprites with the camera and a depth buffer
    into t3_lit and t3_mat, then the UI flat over them (hd2d.c's s3d_render). */
 static int draw_scene(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
 {
@@ -764,13 +811,11 @@ static int draw_scene(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
     const SDL_GPUTextureSamplerBinding tex[3] = {{g.t_vram, g.nearest}, {g.t_cgram, g.nearest},
                                                  {g.t_emit[0], g.linear}};
     SDL_BindGPUGraphicsPipeline(rp, g.p_scene3d);
-    SDL_BindGPUVertexBuffers(rp, 0, &(SDL_GPUBufferBinding){.buffer = g.mesh_v}, 1);
-    SDL_BindGPUIndexBuffer(rp, &(SDL_GPUBufferBinding){.buffer = g.mesh_i},
-                           SDL_GPU_INDEXELEMENTSIZE_32BIT);
     SDL_BindGPUFragmentSamplers(rp, 0, tex, 3);
     SDL_PushGPUVertexUniformData(cmd, 0, mvp, sizeof mvp);
     SDL_PushGPUFragmentUniformData(cmd, 0, &sp, sizeof sp);
-    SDL_DrawGPUIndexedPrimitives(rp, g.mesh_ni, 1, 0, 0, 0);
+    mesh_draw(rp, &g.map);
+    mesh_draw(rp, &g.sprites);
     SDL_EndGPURenderPass(rp);
 
     for (int k = 0; k < 2; k++) {
@@ -844,11 +889,14 @@ static int record(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL_
         copy_to(cp, g.upload, VRAM_AT, g.t_vram, 256, 128);
         copy_to(cp, g.upload, PAL_AT, g.t_cgram, 256, 1);
         copy_to(cp, g.upload, BOX_AT, g.t_box, SCHED_WIDTH, SCHED_HEIGHT);
-        bad = mesh_upload(cp);
+        bad = scene3d_upload(cp);
     }
     SDL_EndGPUCopyPass(cp);
-    if (bad)
+    if (bad) {   /* this frame is lost, the next ones are 2D */
+        scene3d_say(5, "no memory for its geometry: 2D view");
+        g.no3d = 1;
         return -1;
+    }
 
     if (light_map(cmd, f->ui_z))
         return -1;

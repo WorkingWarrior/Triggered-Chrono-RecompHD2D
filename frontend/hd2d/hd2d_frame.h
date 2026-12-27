@@ -41,7 +41,7 @@ typedef struct {
     const ct_scene *sc;               /* mode, VRAM; the rest only for CT_SCENE_FIELD: */
     const s3d_mesh *map;
     unsigned map_serial;              /* another number: another mesh */
-    int n_sprites;                    /* sprite quads the scene shows (not in map) */
+    const s3d_mesh *sprites;          /* this frame's, standing on the map (NULL: out of memory) */
     uint8_t palette[256 * 4];         /* CGRAM, RGBA8 */
     const uint8_t *box;               /* per console pixel: 1 if it goes over the 3D picture as the UI does */
     float mvp[16];                    /* the camera; column-major, OpenGL's clip space, y down */

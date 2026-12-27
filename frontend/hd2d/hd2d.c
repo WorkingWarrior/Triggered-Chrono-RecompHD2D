@@ -2575,7 +2575,7 @@ int hd2d_scene_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu
     s3d_rebuild_map(sc, &p);
     o->map = &g.s3.map;
     o->map_serial = g.s3.map_serial;
-    o->n_sprites = s3d_build_sprites(sc, &p, &g.s3.spr);
+    o->sprites = s3d_build_sprites(sc, &p, &g.s3.spr) < 0 ? NULL : &g.s3.spr;
     s3d_palette(sc, o->palette);
     int changed;
     o->box = s3d_box_mask(sc, bgrx, layers, f->ui_z, &changed);
