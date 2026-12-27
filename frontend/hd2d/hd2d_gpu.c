@@ -104,7 +104,7 @@ static struct {
     SDL_GPUGraphicsPipeline *p_window, *p_shot;
     /* The 3D diorama; p_ui3d NULL: it can't be made, the 2D view stands in. */
     SDL_GPUGraphicsPipeline *p_shadow3d, *p_scene3d, *p_ui3d;
-    SDL_GPUTexture *t_shadow;   /* S3D_SHADOW_SIZE square, depth */
+    SDL_GPUTexture *t_shadow;   /* S3D_SHADOW_SIZE a side, depth */
     SDL_GPUSampler *compare;    /* its lookup */
     SDL_GPUTextureFormat depth_format;
     SDL_GPUTexture *t_vram, *t_cgram, *t_box;

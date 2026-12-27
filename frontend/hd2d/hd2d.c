@@ -2176,7 +2176,7 @@ static void s3d_lighting(const ct_scene *sc, const settings *s, const s3d_cam *c
     v3_norm(l->light);
 }
 
-/* The key light's view, for its shadow map: a square around what the camera
+/* The key light's view, for its shadow map: as wide as high, around what the camera
    looks at. OpenGL's clip space, y up. */
 static void s3d_light_view(const s3d_cam *c, const float *L, float *lmvp)
 {
