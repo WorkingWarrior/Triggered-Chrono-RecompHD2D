@@ -1541,6 +1541,8 @@ static void post(const settings *s, int px, int py, int pw, int ph, int ow, int 
 #define S3D_FADE_STEP   0.125f   /* 8 frames */
 #define S3D_DOF_TILT    0.25f    /* of the look's tilt-shift band: the real depth does the rest */
 #define S3D_DOF_DEPTH   0.9f
+#define S3D_NEAR        0.15f    /* the camera's planes, in its distance */
+#define S3D_FAR         5.0f
 #define S3D_AO_RADIUS   12.0f    /* ambient occlusion's reach, map px (a cell is 16) */
 
 static void s3d_params_init(void)
@@ -2065,6 +2067,15 @@ static void s3d_world_view(const ct_scene *sc, const float *eye, const float *at
     p_glBindVertexArray(g.vao);
 }
 
+/* The occlusion's strength (the user's, else the look's), its size (the
+   render size over this) and its samples per pixel. */
+static float ao_wanted(const settings *s) { return user_ao >= 0.0f ? user_ao : s->ao3d; }
+static int ao_divisor(const settings *s)
+{
+    return user_ao_div ? user_ao_div : s->ao_div > 0 ? s->ao_div : 2;
+}
+static int ao_samples(int div) { return div > 2 ? 8 : 12; }
+
 
 /* ssao.frag's kernel of n samples (at most 16), x y z each, in units of
    its radius: a golden-angle spiral over the unit disc lifted to the
@@ -2146,7 +2157,7 @@ static void s3d_camera(const ct_scene *sc, float aspect, s3d_cam *c)
     c->zoom = zoom;
     c->fovy = fovy;
     m4_look(c->view, eye, at, up);
-    m4_persp(c->proj, fovy, aspect, dist * 0.15f, dist * 5.0f, 1);
+    m4_persp(c->proj, fovy, aspect, dist * S3D_NEAR, dist * S3D_FAR, 1);
     m4_mul(c->mvp, c->proj, c->view);
 }
 
@@ -2313,10 +2324,10 @@ static int s3d_render(const ct_scene *sc, const settings *s, int pw, int ph, int
         rh = rh < 8 ? 8 : rh;
     }
     /* (its targets kept while menus ease it off: no remaking them each time) */
-    float ao_base = user_ao >= 0.0f ? user_ao : s->ao3d, ao_amt = ao_base * a;
+    float ao_base = ao_wanted(s), ao_amt = ao_base * a;
     if (g.float_type != GL_HALF_FLOAT)   /* its depths need half floats */
         ao_base = ao_amt = 0.0f;
-    int div = user_ao_div ? user_ao_div : s->ao_div > 0 ? s->ao_div : 2;
+    int div = ao_divisor(s);
     int aw = ao_base > 0.0f ? rw / div : 0, ah = ao_base > 0.0f ? rh / div : 0;
     if (s3d_resize(rw, rh, pw, ph, aw, ah))
         return -1;
@@ -2455,7 +2466,7 @@ static int s3d_render(const ct_scene *sc, const settings *s, int pw, int ph, int
        (scene3d_pic.frag). */
     g.s3.ao_amt = ao_amt;
     if (ao_amt > 0.0f) {
-        float near_ = dist * 0.15f, far_ = dist * 5.0f;   /* m4_persp's above */
+        float near_ = dist * S3D_NEAR, far_ = dist * S3D_FAR;
         p_glUseProgram(g.prog[P3_AOPREP]);
         p_glUniform1i(U(P3_AOPREP, "uDepth"), 0);
         p_glUniform1i(U(P3_AOPREP, "uMat"), 1);
@@ -2470,7 +2481,7 @@ static int s3d_render(const ct_scene *sc, const settings *s, int pw, int ph, int
         bind_tex(0, g.s3.ao[2].tex);
         p_glUniformMatrix4fv(U(P3_AO, "uView"), 1, GL_FALSE, view);
         p_glUniform4f(U(P3_AO, "uProj"), proj[0], proj[5], near_, far_);
-        int n = div > 2 ? 8 : 12;   /* samples */
+        int n = ao_samples(div);
         float kernel[16 * 3];
         s3d_ao_kernel(kernel, n);
         p_glUniform3fv(U(P3_AO, "uKernel"), n, kernel);
@@ -2602,6 +2613,17 @@ int hd2d_scene_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu
     memcpy(o->misc, l.misc, sizeof l.misc);
     o->dof_tilt = S3D_DOF_TILT * s->dof_tilt * f->scene_amt;
     o->dof_depth = S3D_DOF_DEPTH * f->scene_amt;
+    float ao = ao_wanted(s);
+    if (ao > 0.0f) {
+        o->ao_div = ao_divisor(s);
+        o->ao = ao * f->scene_amt;
+        o->ao_radius = g.s3.ao_radius;
+        o->ao_samples = ao_samples(o->ao_div);
+        s3d_ao_kernel(o->ao_kernel, o->ao_samples);
+        memcpy(o->view, c.view, sizeof o->view);
+        const float pr[4] = {c.proj[0], c.proj[5], c.dist * S3D_NEAR, c.dist * S3D_FAR};
+        memcpy(o->proj, pr, sizeof o->proj);
+    }
     return 1;
 }
 

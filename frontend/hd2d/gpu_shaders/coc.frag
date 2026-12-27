@@ -13,18 +13,20 @@
 layout(set = 2, binding = 0) uniform sampler2D uLit;       // linear: composite, a = depth
 layout(set = 2, binding = 1) uniform sampler2D uLitBack;   // linear: background, a = depth
 layout(set = 2, binding = 2) uniform sampler2D uMat;       // nearest: r = UI, g = actor
+layout(set = 2, binding = 3) uniform sampler2D uAoTex;     // ao.glsl
 layout(std140, set = 3, binding = 0) uniform Params {
     vec4 uFocus;   // dof.glsl
     vec4 uDof;
     vec2 uSize;    // this pass's target
     vec2 uPic;     // the picture in output pixels
-    vec4 uTilt;    // planes.glsl
+    vec4 uTilt;    // planes.glsl; w: ambient occlusion (0: off)
 };
 
 layout(location = 0) out vec4 oBg;   // rgb, a = blur amount
 layout(location = 1) out vec4 oFg;   // premultiplied rgb, a = coverage
 
 #include "planes.glsl"
+#include "ao.glsl"
 
 // The planes as a bilinear read of picture-size targets holding them.
 void planesLinear(vec2 uv, out vec4 scene, out vec4 back)
@@ -50,6 +52,7 @@ void main()
     vec4 s, b;
     planesLinear(uv, s, b);
     vec4 m = texture(uMat, uv);
+    b.rgb *= aoDim(uv, s.a, m.a, uTilt.w);   // (3D: one plane, no foreground)
     float coc = cocAt(uv.y, texture(uLitBack, uv).a, uFocus, uDof.xyz);
     // Actors stay mostly readable wherever they stand.
     coc *= mix(1.0, 0.3, m.g);

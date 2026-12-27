@@ -52,6 +52,13 @@ typedef struct {
     float eye[3];
     float light[3], key[3], ambient[3], around[3], fog[4], depth[4], misc[3];   /* hd2d.c's s3d_look */
     float dof_tilt, dof_depth;        /* in place of the frame's */
+    /* Ambient occlusion: its size (picture size / ao_div, 0: off), strength
+       now (0 while menus ease it off), and ssao.frag's numbers. */
+    int ao_div;
+    float ao, ao_radius;
+    float view[16], proj[4];          /* the camera's; P[0][0], P[1][1], near, far */
+    int ao_samples;
+    float ao_kernel[16 * 3];
 } hd2d_scene;
 
 /* After hd2d_frame_begin: 1 with o filled (valid until the next call) if the

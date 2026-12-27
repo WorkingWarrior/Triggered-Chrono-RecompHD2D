@@ -20,6 +20,7 @@ layout(set = 2, binding = 6) uniform sampler2D uLitBack;   // linear: the backgr
 layout(set = 2, binding = 7) uniform sampler2D uDof;       // linear, half size: it blurred, a = amount
 layout(set = 2, binding = 8) uniform sampler2D uFgDof;     // linear, half size: the foreground blurred
 layout(set = 2, binding = 9) uniform sampler2D uSoft;      // linear, eighth size: soft copy for the sides
+layout(set = 2, binding = 10) uniform sampler2D uAoTex;    // ao.glsl
 layout(std140, set = 3, binding = 0) uniform Params {
     vec4 uRect;       // picture rectangle in output pixels: x, y, w, h (top-left origin)
     vec4 uOsdRect;    // the message's
@@ -31,12 +32,13 @@ layout(std140, set = 3, binding = 0) uniform Params {
     float uSideDim;   // 0: no side fill, black bars
     vec4 uFocus;      // dof.glsl
     vec4 uDof3;
-    vec4 uTilt;       // planes.glsl
+    vec4 uTilt;       // planes.glsl; w: ambient occlusion (0: off)
 };
 
 layout(location = 0) out vec4 oColor;
 
 #include "planes.glsl"
+#include "ao.glsl"
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 
@@ -103,6 +105,9 @@ vec3 shade(vec2 fc)
     }
     vec4 scene, back, mat;
     planes(uv, uRect.zw / vec2(textureSize(uLit, 0)), uTilt.xyz, scene, back, mat);
+    float dim = aoDim(uv, scene.a, mat.a, uTilt.w);
+    scene.rgb *= dim;
+    back.rgb *= dim;
     if (uDebug == 1)
         return mix(classColor(mat.b), scene.rgb, 0.35);
     if (uDebug == 2)
