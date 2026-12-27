@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // SDL_GPU backend (hd2d_gpu.c): shaders/scene3d.frag ported for a field
-// map's floors, walls, roofs and sprites. Each quad names an 8x8 tile in VRAM
+// map's floors, walls, roofs and sprites, and for the world map's ground
+// (S3D_N_TERRAIN: its normal comes from the height map), still water
+// (S3D_N_WATER) and sprites. Each quad names an 8x8 tile in VRAM
 // (scene3d.h's packing), decoded here from the console's VRAM and CGRAM.
-// Color 0 is transparent (discarded, so it hides nothing) except on the back layer's floor, where it is the
-// backdrop. Lit relative to the sunlit floor, which keeps its colors, with
+// Color 0 is transparent (discarded, so it hides nothing) except on the back
+// layer's floor, where it is the backdrop. Lit relative to the sunlit floor, which keeps its colors, with
 // the key light's shadow map, the point-light map and haze. Not ported yet:
-// the world map, asset packs.
+// the world map's clouds, their shadows, the water's shimmer and the entrance
+// marks; asset packs.
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
@@ -16,12 +19,13 @@
 layout(set = 2, binding = 1) uniform sampler2D uCgram;      // 256 x 1, RGB
 layout(set = 2, binding = 2) uniform sampler2D uLightMap;   // point lights, in the console's screen space
 layout(set = 2, binding = 3) uniform sampler2DShadow uShadowMap;
+layout(set = 2, binding = 4) uniform sampler2D uWorldNrm;   // the world map: a normal per tile corner, wrapping
 layout(std140, set = 3, binding = 0) uniform Params {
     vec4 uLightDir;   // towards the key light
     vec4 uKey;
     vec4 uAmbient;
     vec4 uEye;
-    vec4 uCam;        // xy: the game's camera, map px at the screen's top-left
+    vec4 uCam;        // xy: the game's camera, map px at the screen's top-left; z: 1 on the world map
     vec4 uFog;        // rgb, amount
     vec4 uDepth;      // focus distance, depth range, brightness, shadow amount
     vec4 uMisc;       // point lights, haze start, haze end, shadow texel
@@ -55,18 +59,27 @@ float shadowAt(vec3 n, vec3 L)
 
 void main()
 {
-    int c = tileColor(vTile, vUV);
-    if (tileClear(vTile, c))
-        discard;
     bool obj = (vTile & (1u << 19)) != 0u;
+    int ni = int((vTile >> 20u) & 7u);
+    int c = tileColor(vTile, vUV);
+    if (tileClear(vTile, c) || (obj && ni == 7))   // (an entrance mark: not ported)
+        discard;
     int pal = (obj ? 128 : 0) + int((vTile >> 15u) & 7u) * ((vTile & (1u << 18)) != 0u ? 4 : 16);
     vec3 col = texelFetch(uCgram, ivec2(c == 0 ? 0 : pal + c, 0), 0).rgb;
 
-    int ni = min(int((vTile >> 20u) & 7u), 5);
-    vec3 n = NORMALS[ni], L = normalize(uLightDir.xyz);
+    if (uCam.z > 0.5 && obj && (vTile & (1u << 25)) != 0u) {   // captions: flat over the picture, as the UI
+        oLit = vec4(col * uDepth.z, 0.5);
+        oMat = vec4(1.0, 0.0, 5.0 / 8.0, 0.0);
+        return;
+    }
+    vec3 n = ni == 7 ? vec3(0.0, 1.0, 0.0) : NORMALS[min(ni, 5)];
+    if (ni == 6)
+        n = normalize(textureLod(uWorldNrm, (vWorld.xz / 8.0 + 0.5) / vec2(textureSize(uWorldNrm, 0)),
+                                 0.0).rgb * 2.0 - 1.0);
+    vec3 L = normalize(uLightDir.xyz);
     float shade = 1.0 - uDepth.w * (1.0 - shadowAt(n, L));
     vec3 flat_ = uAmbient.rgb + uKey.rgb * max(L.y, 0.05);
-    vec3 light = uAmbient.rgb * (ni == 0 ? 1.0 : 0.85) + uKey.rgb * max(dot(n, L), 0.0) * shade;
+    vec3 light = uAmbient.rgb * (ni == 0 || ni >= 6 ? 1.0 : 0.85) + uKey.rgb * max(dot(n, L), 0.0) * shade;
     vec3 rel = light / flat_;
     if (obj)
         rel = mix(vec3(shade), rel, 0.4);   // sprites: mostly their own shading
@@ -83,5 +96,10 @@ void main()
     bool raised = (vTile & (1u << 24)) != 0u;
     oLit = vec4(lit, clamp(0.5 + (dist - uDepth.x) / uDepth.y, 0.0, 1.0));
     float cls = obj ? 4.0 : raised ? 3.0 : 2.0;
-    oMat = vec4(0.0, obj ? 1.0 : 0.0, cls / 8.0, obj ? 0.0 : float(ni + 1) / 8.0);
+    // The ground's normal as the nearest of ssao.frag's (up unless steep);
+    // water gets no occlusion (it would darken under every shore).
+    int ao = ni;
+    if (ni == 6)
+        ao = n.y > 0.7 ? 0 : abs(n.x) > abs(n.z) ? (n.x > 0.0 ? 2 : 3) : (n.z > 0.0 ? 1 : 4);
+    oMat = vec4(0.0, obj ? 1.0 : 0.0, cls / 8.0, obj || ni == 7 ? 0.0 : float(min(ao, 5) + 1) / 8.0);
 }

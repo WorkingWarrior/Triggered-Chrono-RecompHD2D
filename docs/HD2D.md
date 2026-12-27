@@ -82,8 +82,11 @@ also after a fallback because no Vulkan device could be opened.
   buffer, the key light's shadows, the ambient occlusion (`--ao` and its size), haze, the
   point lights, the render scale and the sharpening (FSR 1 below 100%, CAS at 100%), the
   depth of field and the rest of the picture's passes, and the UI flat on top, at full size.
-  No crossfade yet. The 2D view is drawn where the OpenGL diorama draws it too
-  ([below](#the-3d-diorama-hd2d3d)), and on the world map. The log says which it is
+  The world map too: its relief, still water, shadows, occlusion, wrap-around and sprites,
+  with its own camera. No crossfade yet, and on the world map no clouds or cloud shadows,
+  no shimmer on the water and no entrance marks. The 2D view is drawn where the OpenGL
+  diorama draws it too ([below](#the-3d-diorama-hd2d3d)), and for a world map whose
+  module gives no cells or tiles. The log says which it is
   (`hd2d_gpu: deck3d: ...`), and with it the render scale, the occlusion's size and the
   sharpening in use. `deck3d` has its own defaults, as in OpenGL
   ([below](#the-steam-deck-variant-deck3d)).
@@ -94,8 +97,9 @@ also after a fallback because no Vulkan device could be opened.
   occlusion by at most 5/255 per channel.
   The render scale in `hd2d3d` on the same card (commit `02a18f1`): its F10 settings act at
   once, no added flicker in the frames of motion checked at 67%, and practically the same
-  render times at 67% and 100%.
-- **Not ported:** the 3D world map, asset packs' art, HD text, the touch
+  render times at 67% and 100%. Commit `29e18b9` there: F10 switches between `hd2d3d` and
+  `deck3d` while paused, and coming back from the world map (2D then) to a map in 3D works.
+- **Not ported:** asset packs' art, HD text, the touch
   overlay, `--log-gpu`.
 
 The code is `frontend/hd2d/hd2d_gpu.c`; its shaders are in `frontend/hd2d/gpu_shaders/`.

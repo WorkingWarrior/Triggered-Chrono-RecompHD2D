@@ -9,11 +9,16 @@
 
 #include "tile3d.glsl"
 
+layout(std140, set = 3, binding = 0) uniform Params {
+    ivec4 uWorld;   // x: 1 on the world map, where water and captions cast none
+};
 layout(location = 0) in vec2 vUV;
 layout(location = 2) flat in uint vTile;
 
 void main()
 {
+    if (uWorld.x != 0 && (((vTile >> 20u) & 7u) == 7u || ((vTile >> 19u) & 65u) == 65u))
+        discard;   // S3D_N_WATER; S3D_OBJ and S3D_OVERHEAD
     if (tileClear(vTile, tileColor(vTile, vUV)))
         discard;
 }

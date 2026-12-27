@@ -41,10 +41,14 @@ void hd2d_frame_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_pp
 
 /* The 3D diorama's view of the scene (hd2d_set_scene) for the frame f. */
 typedef struct {
-    const ct_scene *sc;               /* mode, VRAM; the rest only for CT_SCENE_FIELD: */
+    const ct_scene *sc;               /* mode (CT_SCENE_FIELD or CT_SCENE_WORLD), VRAM */
     const s3d_mesh *map;
     unsigned map_serial;              /* another number: another mesh */
     const s3d_mesh *sprites;          /* this frame's, standing on the map (NULL: out of memory) */
+    int n_copies;                     /* the map is drawn at these offsets (x, z): one, or a */
+    float copies[9][2];               /* wrapping world map's neighbours the view reaches */
+    const uint8_t *normals;           /* the world map's ground: normals_w x normals_h RGBA8, */
+    int normals_w, normals_h;         /* a normal per tile corner, wrapping; new with map_serial */
     uint8_t palette[256 * 4];         /* CGRAM, RGBA8 */
     const uint8_t *box;               /* per console pixel: 1 if it goes over the 3D picture as the UI does */
     float mvp[16];                    /* the camera; column-major, OpenGL's clip space, y down */

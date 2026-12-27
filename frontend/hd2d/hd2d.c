@@ -2083,9 +2083,6 @@ static void s3d_world_view(const ct_scene *sc, const float *eye, const float *at
         if (!s3d_emit_corners(&g.s3.spr, c, 0, 0, 0))
             cloud_ni = 6;
     }
-    p_glBindVertexArray(g.s3.vao[1]);
-    s3d_upload(g.s3.vbo[1], g.s3.ebo[1], &g.s3.spr, GL_STREAM_DRAW);
-    p_glBindVertexArray(g.vao);
 }
 
 /* The occlusion's strength (the user's, else the look's), its size (the
@@ -2359,6 +2356,9 @@ static int s3d_render(const ct_scene *sc, const settings *s, int pw, int ph, int
     float dist = cam.dist;
     if (world) {
         s3d_world_view(sc, eye, at, cam.up, cam.fovy, dist, rw, rh);   /* snapped to the render target */
+        p_glBindVertexArray(g.s3.vao[1]);
+        s3d_upload(g.s3.vbo[1], g.s3.ebo[1], &g.s3.spr, GL_STREAM_DRAW);
+        p_glBindVertexArray(g.vao);
     } else {
         n_copies = 1;
         copies[0][0] = copies[0][1] = 0.0f;
@@ -2596,24 +2596,34 @@ int hd2d_scene_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu
 {
     const settings *s = &presets[cur_preset];
     const ct_scene *sc = g.s3.scene;
-    if (!s3d_wanted(s, sc, st))
+    if (!s3d_wanted(s, sc, st) || !sc->cgram || !sc->oam)
         return 0;
     if (g.s3.fov <= 0.0f)   /* (s3d_init does it for the OpenGL renderer) */
         s3d_params_init();
     memset(o, 0, sizeof *o);
     o->sc = sc;
-    if (sc->mode != CT_SCENE_FIELD)
-        return 1;
+    const int world = sc->mode == CT_SCENE_WORLD;
     s3d_params p = s3d_build_params();
     s3d_rebuild_map(sc, &p);
     o->map = &g.s3.map;
     o->map_serial = g.s3.map_serial;
-    o->sprites = s3d_build_sprites(sc, &p, &g.s3.spr) < 0 ? NULL : &g.s3.spr;
     s3d_palette(sc, o->palette);
     int changed;
     o->box = s3d_box_mask(sc, bgrx, layers, f->ui_z, &changed);
     s3d_cam c;
     s3d_camera(sc, (float)f->pw / (float)f->ph, &c);
+    s3d_render_size(s, f->pw, f->ph, &o->render_w, &o->render_h);
+    if (world) {
+        s3d_world_view(sc, c.eye, c.at, c.up, c.fovy, c.dist, o->render_w, o->render_h);
+        g.s3.spr.ni = cloud_first;   /* without the overlay plane, not ported yet */
+        o->sprites = &g.s3.spr;
+        o->n_copies = n_copies;
+        memcpy(o->copies, copies, sizeof o->copies);
+        o->normals = s3d_world_normals(&o->normals_w, &o->normals_h);
+    } else {
+        o->sprites = s3d_build_sprites(sc, &p, &g.s3.spr) < 0 ? NULL : &g.s3.spr;
+        o->n_copies = 1;
+    }
     s3d_look l;
     s3d_lighting(sc, s, &c, f->scene_amt, &l);
     memcpy(o->mvp, c.mvp, sizeof o->mvp);
@@ -2628,7 +2638,6 @@ int hd2d_scene_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu
     memcpy(o->misc, l.misc, sizeof l.misc);
     o->dof_tilt = S3D_DOF_TILT * s->dof_tilt * f->scene_amt;
     o->dof_depth = S3D_DOF_DEPTH * f->scene_amt;
-    s3d_render_size(s, f->pw, f->ph, &o->render_w, &o->render_h);
     s3d_sharpening(s, o->render_w != f->pw || o->render_h != f->ph, o->sharp);
     float ao = ao_wanted(s);
     if (ao > 0.0f) {
