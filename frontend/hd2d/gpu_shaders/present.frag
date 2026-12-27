@@ -36,10 +36,12 @@ layout(std140, set = 3, binding = 0) uniform Params {
     vec4 uTilt;       // planes.glsl; w: ambient occlusion (0: off)
     vec4 uSharp;      // sharpen.glsl: mode, amount
     vec4 uTextRect;   // the HD text's; w 0: none
+    ivec4 uPack;      // pack.glsl
 };
 
 layout(location = 0) out vec4 oColor;
 
+#define PACK_AT 12
 #include "planes.glsl"
 #include "ao.glsl"
 #include "../../../third_party/fidelityfx/ffx_fsr1_cas.glsl"

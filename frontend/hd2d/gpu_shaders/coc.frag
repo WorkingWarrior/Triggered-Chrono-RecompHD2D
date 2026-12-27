@@ -20,11 +20,13 @@ layout(std140, set = 3, binding = 0) uniform Params {
     vec2 uSize;    // this pass's target
     vec2 uPic;     // the picture in output pixels
     vec4 uTilt;    // planes.glsl; w: ambient occlusion (0: off)
+    ivec4 uPack;   // pack.glsl
 };
 
 layout(location = 0) out vec4 oBg;   // rgb, a = blur amount
 layout(location = 1) out vec4 oFg;   // premultiplied rgb, a = coverage
 
+#define PACK_AT 4
 #include "planes.glsl"
 #include "ao.glsl"
 

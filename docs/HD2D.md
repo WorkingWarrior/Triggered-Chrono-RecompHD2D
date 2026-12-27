@@ -115,8 +115,13 @@ also after a fallback because no Vulkan device could be opened.
 - **HD text** ([below](#hd-text)) works as in OpenGL, in the 2D and the 3D looks, and in
   screenshots.
   Commit `7faf770` on the RX 9070: the game's own dialogue is in the font in `hd2d` and in
-  `deck3d` at 67%.
-- **Not ported:** asset packs' art, the touch overlay, `--log-gpu`.
+  `deck3d` at 67%. Commit `af213fa` there: a state loaded in the middle of a dialogue shows
+  its text in both looks, and with OpenGL.
+- **Asset packs' art** ([ASSET-PACKS.md](ASSET-PACKS.md)) works as in OpenGL: tiles, sprites
+  and poses in the 2D looks; tiles, poses and models, with their shadows, in the 3D ones; F5
+  and the menu's Packs tab change them while playing. Tried with synthetic packs on a
+  software renderer only so far.
+- **Not ported:** the touch overlay, `--log-gpu`.
 
 The code is `frontend/hd2d/hd2d_gpu.c`; its shaders are in `frontend/hd2d/gpu_shaders/`.
 After changing one, run `tools/embed_spirv.py` (needs `glslangValidator`) and commit the

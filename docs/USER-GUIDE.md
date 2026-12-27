@@ -409,8 +409,8 @@ The formats, the axes and units for models, and the sheet workflow are in
 painted over them: for your personal use only.** Models you build from scratch, with
 your own textures, are yours.
 
-Packs need the GL renderer. Without `--hd2d` the game switches to it with the original
-look while a pack is loaded.
+Packs need the GL renderer (or `--hd2d-backend sdlgpu`). Without `--hd2d` the game
+switches to the GL renderer with the original look while a pack is loaded.
 
 | Key | What it does |
 | --- | --- |

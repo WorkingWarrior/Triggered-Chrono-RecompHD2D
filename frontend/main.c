@@ -131,8 +131,8 @@
  *       asset packs (docs/ASSET-PACKS.md, frontend/packs): load replacement
  *       art from <pref path>/packs/NAME (stacked, the first wins; saved as
  *       packs= in settings.ini; F5 reloads), or dump every new tile and
- *       sprite drawn into a pack. A pack needs the GL renderer: without
- *       --hd2d it is used with the off preset.
+ *       sprite drawn into a pack. A pack needs an HD-2D renderer: without
+ *       --hd2d it is used with the off preset, in the GL one.
  *   --pack-export-sheets NAME [--pack-export-scale N]
  *       write every pose (whole sprite frame) seen while playing to sprite
  *       sheets in <pref path>/sheets/NAME, one per character, at 1x and Nx
@@ -513,6 +513,8 @@ static int pack_tile_lookup(void *user, unsigned chr, int pal, int bpp, const ui
     return r ? (int)(r - e) + 1 : 0;
 }
 
+static int gpu_mode;   /* below */
+
 /* The loaded packs' atlas to the renderer. */
 static void packs_upload(void)
 {
@@ -524,7 +526,14 @@ static void packs_upload(void)
         int v[8] = {e[k].page, e[k].x, e[k].y, e[k].w, e[k].h, e[k].src_w, e[k].src_h, 0};
         memcpy(rects + k * 8, v, sizeof v);
     }
-    hd2d_pack_atlas(rects ? atlas : NULL, size, pages, rects, rects ? n : 0);
+    if (!gpu_mode) {
+        hd2d_pack_atlas(rects ? atlas : NULL, size, pages, rects, rects ? n : 0);
+    } else if (hd2d_gpu_pack_atlas(rects ? atlas : NULL, size, pages, rects, rects ? n : 0)) {
+        fprintf(stderr, "ct_sdl: asset packs' art not used\n");
+        packs_unload();   /* (their music is loaded apart) */
+        free(rects);
+        rects = NULL;
+    }
     hd2d_pack_tiles(rects ? pack_tile_lookup : NULL, NULL);
     free(rects);
     pack_scene_attach();   /* models and poses (pack_scene.h) */
@@ -550,7 +559,7 @@ static SDL_Window *win;
 static SDL_GLContext glctx;
 static int hd2d_mode, log_gpu, gl_es;   /* gl_es: the context is OpenGL ES (port: menu) */
 /* --hd2d-backend: HD-2D through SDL_GPU (hd2d_gpu.h, a prototype) instead of
-   OpenGL, the default. No touch overlay, asset pack art or HD text. */
+   OpenGL, the default. No touch overlay. */
 static int gpu_mode;
 
 /* The PPU's behind G-buffer: only while the look uses it. */
@@ -1077,7 +1086,7 @@ static int hd2d_key(SDL_Scancode sc)
     }
     if (!hd2d_mode)
         return 0;
-    if (sc == SDL_SCANCODE_F5 && n_pack_names && !gpu_mode) {   /* port: reload the packs */
+    if (sc == SDL_SCANCODE_F5 && n_pack_names) {   /* port: reload the packs */
         int n = packs_reload();
         music_reload();
         packs_upload();
@@ -1567,12 +1576,11 @@ static int pack_position(const char *name)   /* 1.. in the loaded list, 0: off *
 
 static int get_pack(void *u) { return pack_position(packs_listed[(intptr_t)u]); }
 
-/* The loaded packs again, from pack_names, live in the GL renderer. */
+/* The loaded packs again, from pack_names, live in an HD-2D renderer. */
 static void packs_apply(void)
 {
-    if (!hd2d_mode || gpu_mode) {
-        osd(gpu_mode ? "Packs: used from the next start with OpenGL"
-                     : "Packs: used from the next start in HD-2D");
+    if (!hd2d_mode) {
+        osd("Packs: used from the next start in HD-2D");
         return;
     }
     packs_unload();
@@ -1632,7 +1640,7 @@ static void run_pack_reload(void *u)
     snprintf(msg, sizeof msg, n < 0 ? "Packs: none readable" : "Packs reloaded: %d", n);
     osd(msg);
 }
-static int can_reload(void *u) { (void)u; return hd2d_mode && !gpu_mode && n_pack_names > 0; }
+static int can_reload(void *u) { (void)u; return hd2d_mode && n_pack_names > 0; }
 
 static void pack_dump_live_close(void)
 {
@@ -3655,8 +3663,8 @@ int main(int argc, char **argv)
         int no_hd2d = hd2d_mode < 0;
         if (hd2d_mode < 0)
             hd2d_mode = 0;
-        /* port: asset packs replace art in the GL renderer: with packs and
-           the plain look, draw through it with the original look. */
+        /* port: asset packs replace art in the HD-2D renderers: with packs and
+           the plain look, draw through the GL one with the original look. */
         /* port: HD text needs one of the HD-2D renderers too */
         if (hd_font[0] && strcmp(hd_font, "none")) {
             if (no_hd2d)
@@ -3671,9 +3679,9 @@ int main(int argc, char **argv)
                 fprintf(stderr, "ct_sdl: HD text: drawing through the GL renderer\n");
             }
         }
-        if (n_pack_names && (no_hd2d || gpu_mode)) {
-            fprintf(stderr, "ct_sdl: %s: asset packs' art not loaded (it needs the GL "
-                            "renderer); their music is\n", gpu_mode ? "SDL_GPU" : "--no-hd2d");
+        if (n_pack_names && no_hd2d) {
+            fprintf(stderr, "ct_sdl: --no-hd2d: asset packs' art not loaded (it needs the GL "
+                            "renderer or SDL_GPU); their music is\n");
             packs_setup_ex(game_id, 0);
         } else if (n_pack_names) {
             int r = packs_setup(game_id);

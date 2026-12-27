@@ -538,10 +538,6 @@ int hd2d_wants_behind(void) { return presets[cur_preset].effects || g.pack_entri
 
 static GLuint make_tex(int w, int h, GLint ifmt, GLenum fmt, GLenum type, GLint filter);
 
-/* port: asset packs (hd2d.h). The 3D lookup: (VRAM address / 8, palette
-   + 8 for sprites) -> atlas entry + 1. */
-enum { PACK_LUT_W = 4096, PACK_LUT_H = 16 };
-
 /* port: asset packs (hd2d.h). */
 static void pack_textures_init(void)
 {
@@ -564,6 +560,17 @@ static void pack_textures_init(void)
     p_glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     p_glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     p_glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+}
+
+void hd2d_pack_entries(int n) { g.pack_entries = n; }
+int hd2d_pack_count(void) { return g.pack_entries; }
+
+int hd2d_pack_levels(int size)
+{
+    int levels = 1;
+    while ((size >> levels) >= 64 && levels < 4)
+        levels++;
+    return levels;
 }
 
 void hd2d_pack_atlas(const uint8_t *rgba, int size, int pages, const int *rects, int n)
@@ -592,9 +599,7 @@ void hd2d_pack_atlas(const uint8_t *rgba, int size, int pages, const int *rects,
     p_glBindTexture(GL_TEXTURE_2D, g.t_pack_rects);
     p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16UI, cols, rows, 0, GL_RGBA_INTEGER, GL_UNSIGNED_SHORT, t);
     free(t);
-    int levels = 1;
-    while ((size >> levels) >= 64 && levels < 4)
-        levels++;
+    int levels = hd2d_pack_levels(size);
     p_glBindTexture(GL_TEXTURE_2D_ARRAY, g.t_pack_atlas);
     p_glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, size, size, pages, 0, GL_RGBA, GL_UNSIGNED_BYTE,
                    rgba);
@@ -1941,6 +1946,26 @@ static int s3d_rebuild_map(const ct_scene *sc, const s3d_params *p)
     return 1;
 }
 
+/* What hd2d_pack_models' source gives for the map just built (none: ni 0). */
+static hd2d_models *s3d_models(const ct_scene *sc)
+{
+    static hd2d_models mo;
+    memset(&mo, 0, sizeof mo);
+    if (g.model_fn && g.model_fn(g.model_user, sc, &mo) <= 0)
+        memset(&mo, 0, sizeof mo);
+    return &mo;
+}
+
+/* port: asset packs: which of the map's tiles have replacements, or NULL. */
+static const uint16_t *s3d_pack_lut(const ct_scene *sc)
+{
+    if (g.pack_entries <= 0 || !g.pack_lookup)
+        return NULL;
+    pack_gen++;
+    pack_lut_add(&g.s3.map, sc);
+    return pack_lut;
+}
+
 /* Geometry and the console's state for this frame. */
 static void s3d_update(const ct_scene *sc)
 {
@@ -1954,12 +1979,7 @@ static void s3d_update(const ct_scene *sc)
     p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 1, GL_RGBA, GL_UNSIGNED_BYTE, pal);
 
     if (s3d_rebuild_map(sc, &p)) {
-        hd2d_models mo;
-        memset(&mo, 0, sizeof mo);
-        if (g.model_fn && g.model_fn(g.model_user, sc, &mo) > 0)
-            models_upload(&mo);
-        else
-            models_free();
+        models_upload(s3d_models(sc));
         if (sc->mode == CT_SCENE_WORLD) {   /* the ground's normals */
             int nw, nh;
             const uint8_t *n = s3d_world_normals(&nw, &nh);
@@ -1982,14 +2002,12 @@ static void s3d_update(const ct_scene *sc)
         s3d_upload(g.s3.vbo[1], g.s3.ebo[1], &g.s3.spr, GL_STREAM_DRAW);
         g.s3.spr_ni = g.s3.spr.ni;
     }
-    /* port: asset packs: which of the map's tiles have replacements */
-    g.pack3d_on = g.pack_entries > 0 && g.pack_lookup != NULL;
-    if (g.pack3d_on) {
-        pack_gen++;
-        pack_lut_add(&g.s3.map, sc);
+    const uint16_t *lut = s3d_pack_lut(sc);
+    g.pack3d_on = lut != NULL;
+    if (lut) {
         bind_tex(0, g.t_pack_lut);
         p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, PACK_LUT_W, PACK_LUT_H, GL_RED_INTEGER,
-                          GL_UNSIGNED_SHORT, pack_lut);
+                          GL_UNSIGNED_SHORT, lut);
     }
     p_glBindVertexArray(g.vao);
 }
@@ -2641,7 +2659,11 @@ int hd2d_scene_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu
     o->sc = sc;
     const int world = sc->mode == CT_SCENE_WORLD;
     s3d_params p = s3d_build_params();
-    s3d_rebuild_map(sc, &p);
+    static const hd2d_models *models;   /* the map's */
+    if (s3d_rebuild_map(sc, &p) || !models)
+        models = s3d_models(sc);
+    o->models = models->ni ? models : NULL;
+    o->pack_lut = s3d_pack_lut(sc);
     o->map = &g.s3.map;
     o->map_serial = g.s3.map_serial;
     s3d_palette(sc, o->palette);
@@ -2748,6 +2770,7 @@ void hd2d_frame_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_pp
         if (!offscreen)
             g.osd_frames--;
     }
+    f->pack_map = g.pack_entries > 0 ? g.pack_map : NULL;
     if (text_ov.rgba && !debug_view) {
         f->text = text_ov.rgba;
         f->text_w = text_ov.w;

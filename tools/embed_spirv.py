@@ -20,6 +20,10 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, 'frontend', 'hd2d', 'gpu_shaders')
+# Compiled once more with a macro defined: name -> (source, macro).
+VARIANTS = {'model3d.vert': ('scene3d.vert', 'MODEL'),
+            'model3d.frag': ('scene3d.frag', 'MODEL'),
+            'modelshadow.frag': ('shadow3d.frag', 'MODEL')}
 # What they include from elsewhere.
 SHARED = [os.path.join(ROOT, 'third_party', 'fidelityfx', 'ffx_fsr1_cas.glsl')]
 OUT = os.path.join(ROOT, 'frontend', 'hd2d', 'hd2d_gpu_spv.h')
@@ -31,6 +35,7 @@ def main(argv):
     for path in [os.path.join(SRC, n) for n in names] + SHARED:
         with open(path, 'rb') as f:
             digest.update(os.path.basename(path).encode() + b'\0' + f.read() + b'\0')
+    digest.update(repr(sorted(VARIANTS.items())).encode())
     mark = f'/* sources: sha256 {digest.hexdigest()} */'
     if argv[1:] == ['--check']:
         with open(OUT, encoding='utf-8') as f:
@@ -50,12 +55,14 @@ def main(argv):
              f'{mark}\n#pragma once\n#include <stdint.h>\n']
     # REUSE-IgnoreEnd
     with tempfile.TemporaryDirectory() as tmp:
-        for n in names:
+        for n in names + sorted(VARIANTS):
+            src, macro = VARIANTS.get(n, (n, None))
             if n.endswith('.glsl'):   # included by the others
                 continue
             spv = os.path.join(tmp, 'out.spv')
             subprocess.run(['glslangValidator', '-V', '--target-env', 'vulkan1.0', '-o', spv,
-                            os.path.join(SRC, n)], check=True, stdout=subprocess.DEVNULL)
+                            *([f'-D{macro}'] if macro else []), os.path.join(SRC, src)],
+                           check=True, stdout=subprocess.DEVNULL)
             with open(spv, 'rb') as f:
                 data = f.read()
             words = [f'0x{w:08x}' for w in struct.unpack(f'<{len(data) // 4}I', data)]

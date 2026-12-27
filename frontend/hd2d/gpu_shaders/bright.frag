@@ -17,11 +17,13 @@ layout(std140, set = 3, binding = 0) uniform Params {
     vec2 uPic;          // the picture in output pixels
     float uThreshold;
     vec4 uTilt;         // planes.glsl
+    ivec4 uPack;        // pack.glsl
 };
 
 layout(location = 0) out vec4 oColor;
 layout(location = 1) out vec4 oPlain;   // unmasked, for the side fill (if there is a target)
 
+#define PACK_AT 3
 #include "planes.glsl"
 
 vec3 at(vec2 uv)

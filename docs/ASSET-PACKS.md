@@ -294,7 +294,8 @@ player's cell once a second, or look in an export's `maps/map_ID.txt`.
 The packs given with `--pack` are remembered in `settings.ini` (`packs=a,b`) and loaded
 on the next start without the option. `--pack none` clears the list.
 
-Packs are drawn by the GL renderer. With the HD-2D looks, the replacement goes through
+Packs are drawn by the GL renderer, or by the SDL_GPU one where `--hd2d-backend sdlgpu`
+asks for it. With the HD-2D looks, the replacement goes through
 the lighting, depth of field and grading like the original pixels. With the plain look
 (no `--hd2d`), a loaded pack switches the window to the GL renderer with the `off`
 preset. That shows the original look, at full resolution, with the replacements. Your

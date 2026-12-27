@@ -9,8 +9,10 @@
  * The 3D diorama so far: a field map's floors, walls and roofs or the world
  * map's landscape with its clouds, and the sprites on it, with the camera, a
  * depth buffer, the key light's shadows and ambient occlusion, the render
- * scale (FSR 1), and the UI over them (draw_scene), in the hd2d3d and deck3d looks. What it has no geometry for stays 2D
- * (scene3d_ready). */
+ * scale (FSR 1), and the UI over them (draw_scene), in the hd2d3d and deck3d
+ * looks. What it has no geometry for stays 2D (scene3d_ready). Asset packs'
+ * art: in the 2D picture where it is upscaled (pack.glsl), in 3D on the tiles
+ * and sprites (tilepack.glsl) and as models (models_draw). */
 #include "hd2d_gpu.h"
 
 #include <math.h>
@@ -42,7 +44,11 @@ typedef struct {
 #define BOX_AT      (PAL_AT + PAL_BYTES)
 #define OVERLAY_AT  (BOX_AT + LAYER_BYTES)   /* the world map's overlay, tilemap words */
 #define OVERLAY_BYTES (CT_SCENE_WORLD_STRIDE * S3D_OVERLAY_ROWS * 2)
-#define UPLOAD_BYTES (OVERLAY_AT + OVERLAY_BYTES)
+#define PACK_MAP_AT (OVERLAY_AT + OVERLAY_BYTES)   /* asset packs */
+#define PACK_MAP_BYTES ((Uint32)SCHED_WIDTH * SCHED_HEIGHT * 4 * 2)
+#define PACK_LUT_AT (PACK_MAP_AT + PACK_MAP_BYTES)
+#define PACK_LUT_BYTES ((Uint32)PACK_LUT_W * PACK_LUT_H * 2)
+#define UPLOAD_BYTES (PACK_LUT_AT + PACK_LUT_BYTES)
 #define LIT_FORMAT SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
 #define MAT_FORMAT SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM
 /* The upscaled 3D picture: encoded color (easu3d.frag), a = UI. */
@@ -81,6 +87,12 @@ typedef struct {
     float overlay[4], cloud[4], cloud_clear[4];
 } scene3d_params;
 
+/* model3d.glsl's. */
+typedef struct {
+    float color[4];
+    Sint32 mode[4];
+} model_params;
+
 typedef struct {
     float pic[2];
     Sint32 ui_z, encode;
@@ -106,12 +118,14 @@ typedef struct {
     float size[2], pic[2];
     float threshold, pad[3];
     float tilt[4];
+    Sint32 pack[4];
 } bright_params;
 
 typedef struct {
     float focus[4], dof[4];
     float size[2], pic[2];
     float tilt[4];
+    Sint32 pack[4];
 } coc_params;
 
 typedef struct {
@@ -126,6 +140,7 @@ typedef struct {
     Sint32 effects, debug;
     float bloom, side_dim;
     float focus[4], dof[4], tilt[4], sharp[4], text_rect[4];
+    Sint32 pack[4];
 } present_params;
 
 /* The 3D view's targets, and what the picture's passes need of the frame in
@@ -195,6 +210,20 @@ static struct {
     SDL_GPUTexture *t_cap;   /* a captured frame's */
     SDL_GPUTransferBuffer *cap_buf;
     int osd_w, osd_h;   /* the message, in units (osd_text.h) */
+    /* Asset packs: the atlas (an array texture, 1 x 1 without one) and its
+       entries, the 2D picture's map and the 3D view's lookup. */
+    SDL_GPUTexture *t_pack;
+    SDL_GPUBuffer *b_rects, *b_map, *b_lut;
+    SDL_GPUSampler *trilinear, *wrap_nearest, *wrap_trilinear;
+    int pack_on, pack_behind;   /* this frame's map is there; so is the behind G-buffer */
+    SDL_GPUGraphicsPipeline *p_model3d, *p_wmodel3d, *p_mshadow3d;
+    /* Their models on the map (hd2d_models). */
+    struct {
+        SDL_GPUBuffer *v, *i;
+        SDL_GPUTextureSamplerBinding *tex;
+        hd2d_mpart *part;
+        int ntex, nparts;
+    } m;
     SDL_GPUTexture *t_text;   /* HD text, text_w x text_h */
     int text_w, text_h;
     unsigned text_gen;        /* hd2d_frame's, of what is in it */
@@ -221,12 +250,20 @@ static SDL_GPUTexture *make_tex(SDL_GPUTextureFormat fmt, SDL_GPUTextureUsageFla
     return SDL_CreateGPUTexture(g.dev, &ci);
 }
 
+static SDL_GPUBuffer *make_buffer(SDL_GPUBufferUsageFlags usage, Uint32 size)
+{
+    const SDL_GPUBufferCreateInfo ci = {.usage = usage, .size = size};
+    return SDL_CreateGPUBuffer(g.dev, &ci);
+}
+
+/* buffers: storage buffers it reads. */
 static SDL_GPUShader *make_shader(const uint32_t *code, size_t size, SDL_GPUShaderStage stage,
-                                  Uint32 samplers, Uint32 uniforms)
+                                  Uint32 samplers, Uint32 buffers, Uint32 uniforms)
 {
     SDL_GPUShaderCreateInfo ci = {.code = (const Uint8 *)code, .code_size = size,
                                   .entrypoint = "main", .format = SDL_GPU_SHADERFORMAT_SPIRV,
                                   .stage = stage, .num_samplers = samplers,
+                                  .num_storage_buffers = buffers,
                                   .num_uniform_buffers = uniforms};
     return SDL_CreateGPUShader(g.dev, &ci);
 }
@@ -270,12 +307,15 @@ static SDL_GPUGraphicsPipeline *make_pipeline(SDL_GPUShader *vs, SDL_GPUShader *
     return make_pipeline_mix(vs, fs, fmt, n, 0);
 }
 
-static SDL_GPUSampler *make_sampler(SDL_GPUFilter f, int compare, int wrap)
+/* mip: between a texture's levels too, else only its first. */
+static SDL_GPUSampler *make_sampler(SDL_GPUFilter f, int compare, int wrap, int mip)
 {
     const SDL_GPUSamplerAddressMode at = wrap ? SDL_GPU_SAMPLERADDRESSMODE_REPEAT
                                               : SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
     SDL_GPUSamplerCreateInfo ci = {
-        .min_filter = f, .mag_filter = f, .mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST,
+        .min_filter = f, .mag_filter = f,
+        .mipmap_mode = mip ? SDL_GPU_SAMPLERMIPMAPMODE_LINEAR : SDL_GPU_SAMPLERMIPMAPMODE_NEAREST,
+        .max_lod = mip ? 16.0f : 0.0f,
         .address_mode_u = at, .address_mode_v = at, .address_mode_w = at,
         .compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL, .enable_compare = compare != 0};
     return SDL_CreateGPUSampler(g.dev, &ci);
@@ -284,21 +324,21 @@ static SDL_GPUSampler *make_sampler(SDL_GPUFilter f, int compare, int wrap)
 static int make_pipelines(void)
 {
     SDL_GPUShader *vs = make_shader(spv_fullscreen_vert, sizeof spv_fullscreen_vert,
-                                    SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
+                                    SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 0);
     SDL_GPUShader *layers = make_shader(spv_layers_frag, sizeof spv_layers_frag,
-                                        SDL_GPU_SHADERSTAGE_FRAGMENT, 5, 1);
+                                        SDL_GPU_SHADERSTAGE_FRAGMENT, 5, 0, 1);
     SDL_GPUShader *emit = make_shader(spv_emit_frag, sizeof spv_emit_frag,
-                                      SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
+                                      SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 0, 1);
     SDL_GPUShader *gauss = make_shader(spv_gauss_frag, sizeof spv_gauss_frag,
-                                       SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
+                                       SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0, 1);
     SDL_GPUShader *present = make_shader(spv_present_frag, sizeof spv_present_frag,
-                                         SDL_GPU_SHADERSTAGE_FRAGMENT, 12, 1);
+                                         SDL_GPU_SHADERSTAGE_FRAGMENT, 14, 2, 1);
     SDL_GPUShader *coc = make_shader(spv_coc_frag, sizeof spv_coc_frag,
-                                     SDL_GPU_SHADERSTAGE_FRAGMENT, 4, 1);
+                                     SDL_GPU_SHADERSTAGE_FRAGMENT, 6, 2, 1);
     SDL_GPUShader *dofblur = make_shader(spv_dofblur_frag, sizeof spv_dofblur_frag,
-                                         SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
+                                         SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 0, 1);
     SDL_GPUShader *bright = make_shader(spv_bright_frag, sizeof spv_bright_frag,
-                                        SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1);
+                                        SDL_GPU_SHADERSTAGE_FRAGMENT, 5, 2, 1);
     const SDL_GPUTextureFormat gbuf[3] = {LIT_FORMAT, MAT_FORMAT, LIT_FORMAT},
                                planes[2] = {LIT_FORMAT, LIT_FORMAT}, shot = SHOT_FORMAT;
     const SDL_GPUTextureFormat swap = SDL_GetGPUSwapchainTextureFormat(g.dev, g.win);
@@ -336,24 +376,37 @@ static int scene3d_make(void)
                                  S3D_OVERLAY_ROWS)))
         return -1;
     if (!(g.t_shadow = make_tex(g.depth_format, DEPTH_USAGE, S3D_SHADOW_SIZE, S3D_SHADOW_SIZE)) ||
-        !(g.compare = make_sampler(SDL_GPU_FILTER_LINEAR, 1, 0)) ||
-        !(g.wrap = make_sampler(SDL_GPU_FILTER_LINEAR, 0, 1)) ||
+        !(g.compare = make_sampler(SDL_GPU_FILTER_LINEAR, 1, 0, 0)) ||
+        !(g.wrap = make_sampler(SDL_GPU_FILTER_LINEAR, 0, 1, 0)) ||
+        !(g.wrap_nearest = make_sampler(SDL_GPU_FILTER_NEAREST, 0, 1, 0)) ||
+        !(g.wrap_trilinear = make_sampler(SDL_GPU_FILTER_LINEAR, 0, 1, 1)) ||
         !(g.t_normals = make_tex(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, in, 1, 1)))
         return -1;
-    SDL_GPUShader *sh[9] = {
-        make_shader(spv_scene3d_vert, sizeof spv_scene3d_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 1),
-        make_shader(spv_scene3d_frag, sizeof spv_scene3d_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 6, 1),
-        make_shader(spv_fullscreen_vert, sizeof spv_fullscreen_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0,
-                    0),
-        make_shader(spv_ui3d_frag, sizeof spv_ui3d_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1),
-        make_shader(spv_shadow3d_frag, sizeof spv_shadow3d_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 1,
+    SDL_GPUShader *sh[12] = {
+        make_shader(spv_scene3d_vert, sizeof spv_scene3d_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 0,
                     1),
-        make_shader(spv_aoprep_frag, sizeof spv_aoprep_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1),
-        make_shader(spv_ssao_frag, sizeof spv_ssao_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1),
-        make_shader(spv_aoblur_frag, sizeof spv_aoblur_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1),
-        make_shader(spv_easu3d_frag, sizeof spv_easu3d_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1)};
+        make_shader(spv_scene3d_frag, sizeof spv_scene3d_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 7,
+                    2, 1),
+        make_shader(spv_fullscreen_vert, sizeof spv_fullscreen_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0,
+                    0, 0),
+        make_shader(spv_ui3d_frag, sizeof spv_ui3d_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 0, 1),
+        make_shader(spv_shadow3d_frag, sizeof spv_shadow3d_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 2,
+                    1, 1),
+        make_shader(spv_aoprep_frag, sizeof spv_aoprep_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 0,
+                    1),
+        make_shader(spv_ssao_frag, sizeof spv_ssao_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0, 1),
+        make_shader(spv_aoblur_frag, sizeof spv_aoblur_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0,
+                    1),
+        make_shader(spv_easu3d_frag, sizeof spv_easu3d_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 0,
+                    1),
+        make_shader(spv_model3d_vert, sizeof spv_model3d_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 0,
+                    1),
+        make_shader(spv_model3d_frag, sizeof spv_model3d_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 7, 0,
+                    2),
+        make_shader(spv_modelshadow_frag, sizeof spv_modelshadow_frag,
+                    SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0, 1)};
     int have = 1;
-    for (int k = 0; k < 9; k++)
+    for (int k = 0; k < 12; k++)
         have &= sh[k] != NULL;
     if (have) {
         const SDL_GPUTextureFormat fmt[2] = {LIT_FORMAT, MAT_FORMAT};
@@ -366,6 +419,17 @@ static int scene3d_make(void)
              .offset = offsetof(s3d_vertex, u)},
             {.location = 2, .format = SDL_GPU_VERTEXELEMENTFORMAT_UINT,
              .offset = offsetof(s3d_vertex, tile)}};
+        /* An asset pack's model: a normal and a color for the tile. */
+        const SDL_GPUVertexBufferDescription mvb = {.slot = 0, .pitch = sizeof(hd2d_mvertex)};
+        const SDL_GPUVertexAttribute mva[4] = {
+            {.location = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,
+             .offset = offsetof(hd2d_mvertex, x)},
+            {.location = 1, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2,
+             .offset = offsetof(hd2d_mvertex, u)},
+            {.location = 3, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,
+             .offset = offsetof(hd2d_mvertex, nx)},
+            {.location = 4, .format = SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM,
+             .offset = offsetof(hd2d_mvertex, rgba)}};
         SDL_GPUGraphicsPipelineCreateInfo ci = {
             .vertex_shader = sh[0], .fragment_shader = sh[1],
             .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
@@ -378,10 +442,19 @@ static int scene3d_make(void)
                             .depth_stencil_format = g.depth_format,
                             .has_depth_stencil_target = true}};
         g.p_scene3d = SDL_CreateGPUGraphicsPipeline(g.dev, &ci);
+        SDL_GPUGraphicsPipelineCreateInfo mi = ci;
+        mi.vertex_shader = sh[9];
+        mi.fragment_shader = sh[10];
+        mi.vertex_input_state = (SDL_GPUVertexInputState){
+            .vertex_buffer_descriptions = &mvb, .num_vertex_buffers = 1,
+            .vertex_attributes = mva, .num_vertex_attributes = 4};
+        g.p_model3d = g.p_scene3d ? SDL_CreateGPUGraphicsPipeline(g.dev, &mi) : NULL;
         /* The world map's front layer is on the same corners as its back one,
            drawn right after it. */
         ci.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
-        g.p_world3d = g.p_scene3d ? SDL_CreateGPUGraphicsPipeline(g.dev, &ci) : NULL;
+        g.p_world3d = g.p_model3d ? SDL_CreateGPUGraphicsPipeline(g.dev, &ci) : NULL;
+        mi.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
+        g.p_wmodel3d = g.p_world3d ? SDL_CreateGPUGraphicsPipeline(g.dev, &mi) : NULL;
         /* Its overlay plane: blended over by its opacity, the alphas (the
            depth, the ground's normal) and the depth buffer kept. */
         SDL_GPUColorTargetDescription over[2] = {ct[0], ct[1]};
@@ -396,7 +469,7 @@ static int scene3d_make(void)
                 .alpha_blend_op = SDL_GPU_BLENDOP_ADD};
         ci.target_info.color_target_descriptions = over;
         ci.depth_stencil_state.enable_depth_write = false;
-        g.p_cloud3d = g.p_world3d ? SDL_CreateGPUGraphicsPipeline(g.dev, &ci) : NULL;
+        g.p_cloud3d = g.p_wmodel3d ? SDL_CreateGPUGraphicsPipeline(g.dev, &ci) : NULL;
         ci.depth_stencil_state.enable_depth_write = true;
         ci.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS;
         /* The shadow map: depth alone, pushed back a little (hd2d.c's
@@ -407,17 +480,167 @@ static int scene3d_make(void)
         ci.rasterizer_state.depth_bias_constant_factor = 2.0f;
         ci.target_info = (SDL_GPUGraphicsPipelineTargetInfo){
             .depth_stencil_format = g.depth_format, .has_depth_stencil_target = true};
-        g.p_shadow3d = SDL_CreateGPUGraphicsPipeline(g.dev, &ci);
+        g.p_shadow3d = g.p_cloud3d ? SDL_CreateGPUGraphicsPipeline(g.dev, &ci) : NULL;
+        ci.vertex_shader = sh[9];
+        ci.fragment_shader = sh[11];
+        ci.vertex_input_state = mi.vertex_input_state;
+        g.p_mshadow3d = g.p_shadow3d ? SDL_CreateGPUGraphicsPipeline(g.dev, &ci) : NULL;
         const SDL_GPUTextureFormat ao = AO_FORMAT, up = UP_FORMAT;
-        g.p_aoprep = g.p_cloud3d && g.p_shadow3d ? make_pipeline(sh[2], sh[5], &ao, 1) : NULL;
+        g.p_aoprep = g.p_mshadow3d ? make_pipeline(sh[2], sh[5], &ao, 1) : NULL;
         g.p_ssao = g.p_aoprep ? make_pipeline(sh[2], sh[6], &ao, 1) : NULL;
         g.p_aoblur = g.p_ssao ? make_pipeline(sh[2], sh[7], &ao, 1) : NULL;
         g.p_easu = g.p_aoblur ? make_pipeline(sh[2], sh[8], &up, 1) : NULL;
         g.p_ui3d_up = g.p_easu ? make_pipeline(sh[2], sh[3], &up, 1) : NULL;
         g.p_ui3d = g.p_ui3d_up ? make_pipeline(sh[2], sh[3], fmt, 2) : NULL;
     }
-    release_shaders(sh, 9);
+    release_shaders(sh, 12);
     return g.p_ui3d ? 0 : -1;
+}
+
+/* w x h RGBA8 texels a layer into t, layer after layer, then its mipmaps: a
+   command buffer of its own each, waited for but for the last, so a large
+   atlas needs one layer's staging memory. */
+static int image_upload(SDL_GPUTexture *t, const uint8_t *rgba, int w, int h, int layers,
+                        int levels)
+{
+    const size_t size = (size_t)w * (size_t)h * 4;
+    const SDL_GPUTransferBufferCreateInfo ci = {.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+                                                .size = (Uint32)size};
+    SDL_GPUTransferBuffer *b = SDL_CreateGPUTransferBuffer(g.dev, &ci);
+    int ok = b != NULL;
+    for (int k = 0; k < layers && ok; k++) {
+        void *p = SDL_MapGPUTransferBuffer(g.dev, b, false);
+        SDL_GPUCommandBuffer *cmd = p ? SDL_AcquireGPUCommandBuffer(g.dev) : NULL;
+        if (p) {
+            memcpy(p, rgba + size * (size_t)k, size);
+            SDL_UnmapGPUTransferBuffer(g.dev, b);
+        }
+        SDL_GPUCopyPass *cp = cmd ? SDL_BeginGPUCopyPass(cmd) : NULL;
+        if (cp) {
+            const SDL_GPUTextureTransferInfo src = {.transfer_buffer = b};
+            const SDL_GPUTextureRegion dst = {.texture = t, .layer = (Uint32)k, .w = (Uint32)w,
+                                              .h = (Uint32)h, .d = 1};
+            SDL_UploadToGPUTexture(cp, &src, &dst, false);
+            SDL_EndGPUCopyPass(cp);
+        }
+        const int last = k == layers - 1;
+        if (cp && last && levels > 1)
+            SDL_GenerateMipmapsForGPUTexture(cmd, t);
+        ok = cp != NULL;
+        if (cmd && last) {
+            ok &= SDL_SubmitGPUCommandBuffer(cmd);
+        } else if (cmd) {
+            SDL_GPUFence *f = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+            ok &= f && SDL_WaitForGPUFences(g.dev, true, &f, 1);
+            if (f)
+                SDL_ReleaseGPUFence(g.dev, f);
+        }
+    }
+    if (b)
+        SDL_ReleaseGPUTransferBuffer(g.dev, b);   /* freed once the copy is done */
+    return ok ? 0 : -1;
+}
+
+/* A texture for image_upload; type: 2D or 2D_ARRAY. */
+static SDL_GPUTexture *make_image(SDL_GPUTextureType type, int w, int h, int layers, int levels)
+{
+    const SDL_GPUTextureCreateInfo ci = {
+        .type = type, .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+        .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER |
+                 (levels > 1 ? SDL_GPU_TEXTUREUSAGE_COLOR_TARGET : 0),
+        .width = (Uint32)w, .height = (Uint32)h, .layer_count_or_depth = (Uint32)layers,
+        .num_levels = (Uint32)levels};
+    return SDL_CreateGPUTexture(g.dev, &ci);
+}
+
+/* The atlas and its entries are these from now on. */
+static void pack_atlas_set(SDL_GPUTexture *t, SDL_GPUBuffer *rects)
+{
+    if (g.t_pack)
+        SDL_ReleaseGPUTexture(g.dev, g.t_pack);   /* (freed once no frame uses them) */
+    if (g.b_rects)
+        SDL_ReleaseGPUBuffer(g.dev, g.b_rects);
+    g.t_pack = t;
+    g.b_rects = rects;
+}
+
+/* No atlas: the shaders have something bound that they never read. */
+static int pack_atlas_none(void)
+{
+    SDL_GPUTexture *t = make_image(SDL_GPU_TEXTURETYPE_2D_ARRAY, 1, 1, 1, 1);
+    SDL_GPUBuffer *b = t ? make_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
+                                       PACK_ENTRY_WORDS * 2) : NULL;
+    if (b) {
+        pack_atlas_set(t, b);
+        return 0;
+    }
+    if (t)
+        SDL_ReleaseGPUTexture(g.dev, t);
+    return -1;
+}
+
+/* size bytes into b (made with it), through cp. */
+static int buffer_upload(SDL_GPUCopyPass *cp, SDL_GPUBuffer *b, const void *data, Uint32 size)
+{
+    const SDL_GPUTransferBufferCreateInfo ci = {.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+                                                .size = size};
+    SDL_GPUTransferBuffer *up = SDL_CreateGPUTransferBuffer(g.dev, &ci);
+    void *p = up ? SDL_MapGPUTransferBuffer(g.dev, up, false) : NULL;
+    if (p) {
+        memcpy(p, data, size);
+        SDL_UnmapGPUTransferBuffer(g.dev, up);
+        SDL_UploadToGPUBuffer(cp, &(SDL_GPUTransferBufferLocation){.transfer_buffer = up},
+                              &(SDL_GPUBufferRegion){.buffer = b, .size = size}, false);
+    }
+    if (up)
+        SDL_ReleaseGPUTransferBuffer(g.dev, up);   /* freed once the copy is done */
+    return p ? 0 : -1;
+}
+
+/* The atlas entries: PACK_ENTRY_WORDS 16-bit numbers each (packrect.glsl). */
+static int rects_upload(SDL_GPUBuffer *b, const int *rects, int n)
+{
+    const size_t count = (size_t)n * PACK_ENTRY_WORDS;
+    uint16_t *w = malloc(count * sizeof *w);
+    SDL_GPUCommandBuffer *cmd = w ? SDL_AcquireGPUCommandBuffer(g.dev) : NULL;
+    SDL_GPUCopyPass *cp = cmd ? SDL_BeginGPUCopyPass(cmd) : NULL;
+    int bad = !cp;
+    if (cp) {
+        for (size_t k = 0; k < count; k++)
+            w[k] = (uint16_t)rects[k];
+        bad = buffer_upload(cp, b, w, (Uint32)(count * sizeof *w));
+        SDL_EndGPUCopyPass(cp);
+    }
+    free(w);
+    return (cmd && !SDL_SubmitGPUCommandBuffer(cmd)) || bad ? -1 : 0;
+}
+
+int hd2d_gpu_pack_atlas(const uint8_t *rgba, int size, int pages, const int *rects, int n)
+{
+    if (!g.dev)
+        return -1;
+    const int had = hd2d_pack_count() > 0;
+    hd2d_pack_entries(0);
+    if (!rgba || n <= 0 || size <= 0 || pages <= 0)
+        return had ? pack_atlas_none() : 0;   /* (the old one's memory back) */
+    if (had && pack_atlas_none())   /* before the new one is made */
+        return -1;
+    const int levels = hd2d_pack_levels(size);
+    SDL_GPUTexture *t = make_image(SDL_GPU_TEXTURETYPE_2D_ARRAY, size, size, pages, levels);
+    SDL_GPUBuffer *b = t ? make_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
+                                       (Uint32)n * PACK_ENTRY_WORDS * 2) : NULL;
+    if (b && !image_upload(t, rgba, size, size, pages, levels) && !rects_upload(b, rects, n)) {
+        pack_atlas_set(t, b);
+        hd2d_pack_entries(n);
+        return 0;
+    }
+    fprintf(stderr, "hd2d_gpu: asset packs: no atlas of %d x %dx%d: %s\n", pages, size, size,
+            SDL_GetError());
+    if (b)
+        SDL_ReleaseGPUBuffer(g.dev, b);
+    if (t)
+        SDL_ReleaseGPUTexture(g.dev, t);
+    return -1;
 }
 
 static void describe(void)
@@ -463,8 +686,12 @@ int hd2d_gpu_init(SDL_Window *win)
         !(g.t_mat = make_tex(MAT_FORMAT, target, SCHED_WIDTH, SCHED_HEIGHT)) ||
         !(g.t_emit[0] = make_tex(LIT_FORMAT, target, EMIT_W, EMIT_H)) ||
         !(g.t_emit[1] = make_tex(LIT_FORMAT, target, EMIT_W, EMIT_H)) ||
-        !(g.nearest = make_sampler(SDL_GPU_FILTER_NEAREST, 0, 0)) ||
-        !(g.linear = make_sampler(SDL_GPU_FILTER_LINEAR, 0, 0)) ||
+        !(g.nearest = make_sampler(SDL_GPU_FILTER_NEAREST, 0, 0, 0)) ||
+        !(g.linear = make_sampler(SDL_GPU_FILTER_LINEAR, 0, 0, 0)) ||
+        !(g.trilinear = make_sampler(SDL_GPU_FILTER_LINEAR, 0, 0, 1)) ||
+        !(g.b_map = make_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, PACK_MAP_BYTES)) ||
+        !(g.b_lut = make_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, PACK_LUT_BYTES)) ||
+        pack_atlas_none() ||
         !(g.upload = SDL_CreateGPUTransferBuffer(g.dev, &tb)))
         goto bad;
     if (scene3d_make())
@@ -502,6 +729,21 @@ static void mesh_free(gpu_mesh *b)
     if (b->up)
         SDL_ReleaseGPUTransferBuffer(g.dev, b->up);
     memset(b, 0, sizeof *b);
+}
+
+/* The asset packs' models of the last map. */
+static void models_free(void)
+{
+    for (int k = 0; k < g.m.ntex; k++)
+        if (g.m.tex[k].texture)
+            SDL_ReleaseGPUTexture(g.dev, g.m.tex[k].texture);
+    if (g.m.v)
+        SDL_ReleaseGPUBuffer(g.dev, g.m.v);
+    if (g.m.i)
+        SDL_ReleaseGPUBuffer(g.dev, g.m.i);
+    free(g.m.tex);
+    free(g.m.part);
+    memset(&g.m, 0, sizeof g.m);
 }
 
 static void scene3d_targets_free(void)
@@ -591,6 +833,16 @@ void hd2d_gpu_shutdown(void)
         SDL_ReleaseGPUSampler(g.dev, g.wrap);
         mesh_free(&g.map);
         mesh_free(&g.sprites);
+        models_free();
+        pack_atlas_set(NULL, NULL);
+        SDL_ReleaseGPUBuffer(g.dev, g.b_map);
+        SDL_ReleaseGPUBuffer(g.dev, g.b_lut);
+        SDL_ReleaseGPUSampler(g.dev, g.trilinear);
+        SDL_ReleaseGPUSampler(g.dev, g.wrap_nearest);
+        SDL_ReleaseGPUSampler(g.dev, g.wrap_trilinear);
+        SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_model3d);
+        SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_wmodel3d);
+        SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_mshadow3d);
         SDL_ReleaseGPUTexture(g.dev, g.t_shadow);
         SDL_ReleaseGPUSampler(g.dev, g.compare);
         SDL_ReleaseGPUGraphicsPipeline(g.dev, g.p_aoprep);
@@ -724,6 +976,8 @@ static int draw(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe,
     if (pipe == g.p_window_mix || pipe == g.p_shot_mix)
         SDL_SetGPUBlendConstants(rp, (SDL_FColor){g.mix, g.mix, g.mix, g.mix});
     SDL_BindGPUFragmentSamplers(rp, 0, tex, n_tex);
+    /* (for pack.glsl; the passes without it ignore them) */
+    SDL_BindGPUFragmentStorageBuffers(rp, 0, (SDL_GPUBuffer *const[2]){g.b_map, g.b_rects}, 2);
     SDL_PushGPUFragmentUniformData(cmd, 0, params, size);
     SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
     SDL_EndGPURenderPass(rp);
@@ -765,6 +1019,13 @@ static void tilt_params(const hd2d_frame *f, float tilt[4])
     tilt[3] = g.pic3d && g.v.ao[0] && !g.v.up ? g.v.ao_amt : 0.0f;
 }
 
+/* The shaders' uPack (pack.glsl): the map is the 2D picture's. */
+static void pack_params(Sint32 pack[4])
+{
+    pack[0] = g.pack_on && !g.pic3d;
+    pack[1] = g.pack_behind;
+}
+
 /* What ao.glsl reads: any texture where its strength is 0. */
 static SDL_GPUTexture *ao_tex(void) { return g.v.ao[0] ? g.v.ao[0] : g.t_mat; }
 
@@ -778,13 +1039,15 @@ static int bright(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f, SDL_GPUTexture
     bright_params bp = {.size = {(float)w, (float)h}, .pic = {(float)pw, (float)ph},
                         .threshold = threshold};
     tilt_params(f, bp.tilt);
-    SDL_GPUTextureSamplerBinding in[3] = {{src, g.linear}, {g.p.mat, g.nearest},
-                                          {g.p.back, g.linear}};
+    pack_params(bp.pack);
+    SDL_GPUTextureSamplerBinding in[5] = {{src, g.linear}, {g.p.mat, g.nearest},
+                                          {g.p.back, g.linear}, {g.t_pack, g.trilinear},
+                                          {g.t_behind, g.nearest}};
     SDL_GPUColorTargetInfo ct[2] = {{.texture = dst, .load_op = SDL_GPU_LOADOP_DONT_CARE,
                                      .store_op = SDL_GPU_STOREOP_STORE},
                                     {.texture = plain, .load_op = SDL_GPU_LOADOP_DONT_CARE,
                                      .store_op = SDL_GPU_STOREOP_STORE}};
-    return draw(cmd, plain ? g.p_bright2 : g.p_bright, ct, plain ? 2 : 1, in, 3, &bp, sizeof bp);
+    return draw(cmd, plain ? g.p_bright2 : g.p_bright, ct, plain ? 2 : 1, in, 5, &bp, sizeof bp);
 }
 
 /* The shaders' uFocus and uDof (dof.glsl); the focal plane is at depth 0.5,
@@ -803,6 +1066,7 @@ static int depth_of_field(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
     coc_params cp = {.size = {(float)w, (float)h}, .pic = {(float)f->pw, (float)f->ph}};
     focus_params(f, cp.focus, cp.dof);
     tilt_params(f, cp.tilt);
+    pack_params(cp.pack);
     SDL_GPUColorTargetInfo to[2][2];
     memset(to, 0, sizeof to);
     for (int k = 0; k < 2; k++) {
@@ -813,9 +1077,10 @@ static int depth_of_field(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
             to[k][i].store_op = SDL_GPU_STOREOP_STORE;
         }
     }
-    SDL_GPUTextureSamplerBinding in[4] = {{g.p.lit, g.linear}, {g.p.back, g.linear},
-                                          {g.p.mat, g.nearest}, {ao_tex(), g.nearest}};
-    if (draw(cmd, g.p_coc, to[0], 2, in, 4, &cp, sizeof cp))
+    SDL_GPUTextureSamplerBinding in[6] = {{g.p.lit, g.linear}, {g.p.back, g.linear},
+                                          {g.p.mat, g.nearest}, {ao_tex(), g.nearest},
+                                          {g.t_pack, g.trilinear}, {g.t_behind, g.nearest}};
+    if (draw(cmd, g.p_coc, to[0], 2, in, 6, &cp, sizeof cp))
         return -1;
     for (int k = 0; k < 2; k++) {
         dofblur_params bp = {.dir = {k ? 0.0f : 1.0f / (float)w, k ? 1.0f / (float)h : 0.0f},
@@ -1049,6 +1314,40 @@ static int normals_upload(SDL_GPUCopyPass *cp)
     return p ? 0 : -1;
 }
 
+/* The asset packs' models on this map; without room for them it goes without. */
+static void models_upload(SDL_GPUCopyPass *cp, const hd2d_models *m)
+{
+    models_free();
+    if (!m)
+        return;
+    const Uint32 nv = (Uint32)m->nv * sizeof *m->v, ni = (Uint32)m->ni * sizeof *m->idx;
+    g.m.v = make_buffer(SDL_GPU_BUFFERUSAGE_VERTEX, nv);
+    g.m.i = make_buffer(SDL_GPU_BUFFERUSAGE_INDEX, ni);
+    g.m.part = malloc((size_t)m->nparts * sizeof *g.m.part);
+    g.m.tex = calloc((size_t)m->ntex + 1, sizeof *g.m.tex);
+    int ok = g.m.v && g.m.i && g.m.part && g.m.tex && !buffer_upload(cp, g.m.v, m->v, nv) &&
+             !buffer_upload(cp, g.m.i, m->idx, ni);
+    for (int k = 0; k < m->ntex && ok; k++) {
+        const hd2d_mtex *t = &m->tex[k];
+        int levels = 1;
+        while (t->linear && (t->w >> levels || t->h >> levels))
+            levels++;
+        SDL_GPUTexture *tex = make_image(SDL_GPU_TEXTURETYPE_2D, t->w, t->h, 1, levels);
+        g.m.tex[k] = (SDL_GPUTextureSamplerBinding){tex, t->linear ? g.wrap_trilinear
+                                                                   : g.wrap_nearest};
+        g.m.ntex = k + 1;
+        ok = tex && !image_upload(tex, t->rgba, t->w, t->h, 1, levels);
+    }
+    if (!ok) {
+        fprintf(stderr, "hd2d_gpu: asset packs: no room for this map's models: %s\n",
+                SDL_GetError());
+        models_free();
+        return;
+    }
+    memcpy(g.m.part, m->part, (size_t)m->nparts * sizeof *g.m.part);
+    g.m.nparts = m->nparts;
+}
+
 /* The map's mesh when it is another one, the sprites' every frame. */
 static int scene3d_upload(SDL_GPUCopyPass *cp)
 {
@@ -1057,6 +1356,7 @@ static int scene3d_upload(SDL_GPUCopyPass *cp)
         if (mesh_upload(cp, &g.map, g.scene.map, 0) ||
             (g.scene.normals && normals_upload(cp)))
             return -1;
+        models_upload(cp, g.scene.models);
         g.mesh_serial = g.scene.map_serial;
     }
     return mesh_upload(cp, &g.sprites, g.scene.sprites, 256);
@@ -1091,6 +1391,33 @@ static void scene_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *rp, camera3
     }
 }
 
+/* The asset packs' models at each of the map's places, with a pipeline whose
+   fragment shader has model3d.glsl's texture and uniforms at those slots. */
+static void models_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *rp, camera3d_params *c,
+                        Uint32 tex_slot, Uint32 uniform_slot)
+{
+    SDL_BindGPUVertexBuffers(rp, 0, &(SDL_GPUBufferBinding){.buffer = g.m.v}, 1);
+    SDL_BindGPUIndexBuffer(rp, &(SDL_GPUBufferBinding){.buffer = g.m.i},
+                           SDL_GPU_INDEXELEMENTSIZE_32BIT);
+    for (int k = 0; k < g.scene.n_copies; k++) {
+        c->offset[0] = g.scene.copies[k][0];
+        c->offset[2] = g.scene.copies[k][1];
+        SDL_PushGPUVertexUniformData(cmd, 0, c, sizeof *c);
+        for (int i = 0; i < g.m.nparts; i++) {
+            const hd2d_mpart *pt = &g.m.part[i];
+            const int tex = pt->tex >= 0 && pt->tex < g.m.ntex;
+            if (pt->count <= 0)
+                continue;
+            model_params mp = {.mode = {tex, pt->cutout}};
+            memcpy(mp.color, pt->color, sizeof mp.color);
+            const SDL_GPUTextureSamplerBinding none = {g.t_cgram, g.nearest};
+            SDL_BindGPUFragmentSamplers(rp, tex_slot, tex ? &g.m.tex[pt->tex] : &none, 1);
+            SDL_PushGPUFragmentUniformData(cmd, uniform_slot, &mp, sizeof mp);
+            SDL_DrawGPUIndexedPrimitives(rp, (Uint32)pt->count, 1, (Uint32)pt->first, 0, 0);
+        }
+    }
+}
+
 static void vec4_of(float *o, const float *v) { memcpy(o, v, 3 * sizeof *o); }
 
 /* OpenGL's clip space, z -w..w, to SDL_GPU's, z 0..w, with y the other way
@@ -1122,9 +1449,16 @@ static int draw_shadow(SDL_GPUCommandBuffer *cmd, const float *light_mvp)
     memcpy(cam.light_mvp, light_mvp, sizeof cam.light_mvp);
     const Sint32 world[4] = {g.scene.sc->mode == CT_SCENE_WORLD};
     SDL_BindGPUGraphicsPipeline(rp, g.p_shadow3d);
-    SDL_BindGPUFragmentSamplers(rp, 0, &(SDL_GPUTextureSamplerBinding){g.t_vram, g.nearest}, 1);
+    SDL_BindGPUFragmentSamplers(rp, 0,
+                                (SDL_GPUTextureSamplerBinding[2]){{g.t_vram, g.nearest},
+                                                                  {g.t_pack, g.trilinear}}, 2);
+    SDL_BindGPUFragmentStorageBuffers(rp, 0, &g.b_rects, 1);
     SDL_PushGPUFragmentUniformData(cmd, 0, world, sizeof world);
     scene_draw(cmd, rp, &cam, (Uint32)g.scene.map->ni_floor);
+    if (g.m.nparts) {
+        SDL_BindGPUGraphicsPipeline(rp, g.p_mshadow3d);
+        models_draw(cmd, rp, &cam, 0, 0);
+    }
     SDL_EndGPURenderPass(rp);
     return 0;
 }
@@ -1203,6 +1537,7 @@ static int draw_scene(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
     memcpy(sp.fog, s->fog, sizeof sp.fog);
     memcpy(sp.depth, s->depth, sizeof sp.depth);
 
+    sp.light[3] = s->pack_lut != NULL;
     sp.cloud_clear[3] = s->time;
     if (s->cloud_ni) {
         memcpy(sp.overlay, s->overlay, sizeof sp.overlay);
@@ -1225,17 +1560,27 @@ static int draw_scene(SDL_GPUCommandBuffer *cmd, const hd2d_frame *f)
     SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cmd, ct, 2, &dt);
     if (!rp)
         return -1;
-    const SDL_GPUTextureSamplerBinding tex[6] = {{g.t_vram, g.nearest}, {g.t_cgram, g.nearest},
+    const SDL_GPUTextureSamplerBinding tex[7] = {{g.t_vram, g.nearest}, {g.t_cgram, g.nearest},
                                                  {g.t_emit[0], g.linear}, {g.t_shadow, g.compare},
-                                                 {g.t_normals, g.wrap}, {g.t_overlay, g.nearest}};
+                                                 {g.t_normals, g.wrap}, {g.t_overlay, g.nearest},
+                                                 {g.t_pack, g.trilinear}};
+    SDL_GPUBuffer *const pack[2] = {g.b_rects, g.b_lut};
+    if (g.m.nparts) {   /* the asset packs' models, first, as hd2d.c */
+        SDL_BindGPUGraphicsPipeline(rp, world ? g.p_wmodel3d : g.p_model3d);
+        SDL_BindGPUFragmentSamplers(rp, 0, tex, 7);
+        SDL_PushGPUFragmentUniformData(cmd, 0, &sp, sizeof sp);
+        models_draw(cmd, rp, &cam, 6, 1);
+    }
     SDL_BindGPUGraphicsPipeline(rp, world ? g.p_world3d : g.p_scene3d);
-    SDL_BindGPUFragmentSamplers(rp, 0, tex, 6);
+    SDL_BindGPUFragmentSamplers(rp, 0, tex, 7);
+    SDL_BindGPUFragmentStorageBuffers(rp, 0, pack, 2);
     SDL_PushGPUFragmentUniformData(cmd, 0, &sp, sizeof sp);
     scene_draw(cmd, rp, &cam, 0);
     if (s->cloud_ni) {   /* over the ground and the sprites, under the UI */
         sp.cam[3] = 1.0f;
         SDL_BindGPUGraphicsPipeline(rp, g.p_cloud3d);
-        SDL_BindGPUFragmentSamplers(rp, 0, tex, 6);
+        SDL_BindGPUFragmentSamplers(rp, 0, tex, 7);
+        SDL_BindGPUFragmentStorageBuffers(rp, 0, pack, 2);
         SDL_PushGPUFragmentUniformData(cmd, 0, &sp, sizeof sp);
         mesh_draw(rp, &g.sprites, (Uint32)s->sprites_ni, (Uint32)(s->sprites_ni + s->cloud_ni));
     }
@@ -1319,6 +1664,7 @@ static int picture(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL
         .bloom = f->bloom, .side_dim = f->side_dim};
     focus_params(f, pp.focus, pp.dof);
     tilt_params(f, pp.tilt);
+    pack_params(pp.pack);
     /* (sharpening works on the output's pixels: not for a screenshot of another size) */
     if (is3d && f->pw == g.v.pic_w && f->ph == g.v.pic_h)
         memcpy(pp.sharp, g.v.sharp, sizeof g.v.sharp);
@@ -1329,7 +1675,7 @@ static int picture(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL
                                  .load_op = mix < 1.0f ? SDL_GPU_LOADOP_LOAD
                                                        : SDL_GPU_LOADOP_DONT_CARE,
                                  .store_op = SDL_GPU_STOREOP_STORE};
-    SDL_GPUTextureSamplerBinding pic[12] = {{g.p.lit, g.linear}, {g.p.mat, g.nearest},
+    SDL_GPUTextureSamplerBinding pic[14] = {{g.p.lit, g.linear}, {g.p.mat, g.nearest},
                                            {g.t_color, g.nearest},
                                            {g.t_osd ? g.t_osd : g.t_mat, g.nearest},
                                            {g.t_quarter[0], g.linear},
@@ -1338,9 +1684,10 @@ static int picture(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL
                                            {g.p.back, g.linear}, {g.t_half[0], g.linear},
                                            {g.t_fgh[0], g.linear}, {g.t_soft[0], g.linear},
                                            {ao_tex(), g.nearest},
-                                           {text ? g.t_text : g.t_mat, g.linear}};
+                                           {text ? g.t_text : g.t_mat, g.linear},
+                                           {g.t_pack, g.trilinear}, {g.t_behind, g.nearest}};
     g.mix = mix;
-    return draw(cmd, pipe, &ct, 1, pic, 12, &pp, sizeof pp);
+    return draw(cmd, pipe, &ct, 1, pic, 14, &pp, sizeof pp);
 }
 
 /* Record the whole frame, into out; mix: how much of it is the 3D view; pipe
@@ -1368,7 +1715,13 @@ static int record(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe,
                       CT_SCENE_WORLD_STRIDE * (Uint32)g.scene.sc->overlay_h);
         memcpy(p + PAL_AT, g.scene.palette, PAL_BYTES);
         memcpy(p + BOX_AT, g.scene.box, LAYER_BYTES);
+        if (g.scene.pack_lut)
+            memcpy(p + PACK_LUT_AT, g.scene.pack_lut, PACK_LUT_BYTES);
     }
+    g.pack_on = f->pack_map != NULL;
+    g.pack_behind = have_behind;
+    if (g.pack_on)
+        memcpy(p + PACK_MAP_AT, f->pack_map, PACK_MAP_BYTES);
     SDL_UnmapGPUTransferBuffer(g.dev, g.upload);
     SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
     if (!cp)
@@ -1381,8 +1734,18 @@ static int record(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe,
         osd_upload(cp, f->osd_text);
     if (f->text)
         text_upload(cp, f);
+    if (g.pack_on)
+        SDL_UploadToGPUBuffer(cp, &(SDL_GPUTransferBufferLocation){.transfer_buffer = g.upload,
+                                                                   .offset = PACK_MAP_AT},
+                              &(SDL_GPUBufferRegion){.buffer = g.b_map, .size = PACK_MAP_BYTES},
+                              true);
     int bad = 0;
     if (g.draw3d) {
+        if (g.scene.pack_lut)
+            SDL_UploadToGPUBuffer(cp, &(SDL_GPUTransferBufferLocation){.transfer_buffer = g.upload,
+                                                                       .offset = PACK_LUT_AT},
+                                  &(SDL_GPUBufferRegion){.buffer = g.b_lut,
+                                                         .size = PACK_LUT_BYTES}, true);
         copy_to(cp, g.upload, VRAM_AT, g.t_vram, 256, 128);
         copy_to(cp, g.upload, PAL_AT, g.t_cgram, 256, 1);
         copy_to(cp, g.upload, BOX_AT, g.t_box, SCHED_WIDTH, SCHED_HEIGHT);

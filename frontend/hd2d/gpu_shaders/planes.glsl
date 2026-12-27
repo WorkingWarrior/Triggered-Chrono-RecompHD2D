@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 jerbanpls
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// upscale.frag's planes(), without the asset packs. Include after sharp.glsl
-// and the samplers uLit, uLitBack (linear) and uMat (nearest).
+// upscale.frag's planes(). Include after sharp.glsl and the samplers uLit,
+// uLitBack (linear) and uMat (nearest), with what pack.glsl needs.
+
+#include "pack.glsl"
 
 const int C_FORE = 3;
 
@@ -47,6 +49,12 @@ void planes(vec2 uv, vec2 scale, vec3 tilt, out vec4 scene, out vec4 back, out v
     vec4 front = texture(uLit, suv);
     vec4 b = texture(uLitBack, suv);
     bool here = tilt.z >= 0.0 && classOf(mat) == C_FORE;
+    if (uPack.x != 0) {   // (never with the 3D picture)
+        front.rgb = packColor(uv, scale, front.rgb);
+        // Outside the foreground the background plane is the pixel itself.
+        if (!here)
+            b.rgb = front.rgb;
+    }
     if (tilt.z <= 0.0) {
         scene = front;
         back = vec4(b.rgb, here ? 1.0 : 0.0);
@@ -59,6 +67,8 @@ void planes(vec2 uv, vec2 scale, vec3 tilt, out vec4 scene, out vec4 back, out v
     bool blocked = mat.r > 0.5 || (!here && zOf(mat) > zOf(there));
     if (classOf(there) == C_FORE && !blocked) {
         scene = texture(uLit, sharpUV(uvF, size, scale));
+        if (uPack.x != 0)
+            scene.rgb = packColor(uvF, scale, scene.rgb);
         back = vec4(b.rgb, 1.0);
     } else {
         // Revealed: what the foreground hid, if anything was drawn there;

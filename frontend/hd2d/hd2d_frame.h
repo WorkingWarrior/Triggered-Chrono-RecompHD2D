@@ -10,6 +10,7 @@
 
 #include <stdint.h>
 
+#include "hd2d.h"
 #include "scene3d.h"
 #include "sched.h"
 
@@ -37,7 +38,21 @@ typedef struct {
     int text_w, text_h;
     unsigned text_gen;                /* another number: other pixels */
     float text_rect[4];
+    /* Asset packs: hd2d_pack_map's map, NULL: no replacements this frame. */
+    const uint16_t *pack_map;
 } hd2d_frame;
+
+/* The atlas is the backend's own (hd2d_gpu_pack_atlas): it says here how many
+   entries it holds, 0: none. */
+void hd2d_pack_entries(int n);
+int hd2d_pack_count(void);
+/* An entry as the shaders read it: its first seven numbers of eight. */
+#define PACK_ENTRY_WORDS 8
+/* The 3D view's replaced tiles: (VRAM address / 8, palette + 8 for sprites)
+   -> atlas entry + 1. */
+enum { PACK_LUT_W = 4096, PACK_LUT_H = 16 };
+/* A size x size atlas page's mipmap levels. */
+int hd2d_pack_levels(int size);
 
 /* Once per rendered frame; offscreen as hd2d_render's. */
 void hd2d_frame_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st,
@@ -68,6 +83,8 @@ typedef struct {
     const uint8_t *normals;           /* the world map's ground: normals_w x normals_h RGBA8, */
     int normals_w, normals_h;         /* a normal per tile corner, wrapping; new with map_serial */
     uint8_t palette[256 * 4];         /* CGRAM, RGBA8 */
+    const uint16_t *pack_lut;         /* PACK_LUT_W x PACK_LUT_H, this frame's; NULL: none */
+    const hd2d_models *models;        /* asset packs', new with map_serial; NULL: none */
     const uint8_t *box;               /* per console pixel: 1 if it goes over the 3D picture as the UI does */
     float mvp[16];                    /* the camera; column-major, OpenGL's clip space, y down */
     float light_mvp[16];              /* the key light's view, for its shadow map; as mvp, y up */

@@ -10,20 +10,38 @@
 // packing), decoded here from the console's VRAM and CGRAM.
 // Color 0 is transparent (discarded, so it hides nothing) except on the back
 // layer's floor, where it is the backdrop. Lit relative to the sunlit floor, which keeps its colors, with
-// the key light's shadow map, the point-light map and haze. Not ported yet:
-// asset packs.
+// the key light's shadow map, the point-light map and haze.
+//
+// Asset packs: a tile with a replacement shows the atlas's art, and so does a
+// quad that is a whole picture (S3D_PACKED: a pose). With MODEL (model3d.frag:
+// tools/embed_spirv.py), it draws a pack's model, with its own normals,
+// texture and colors.
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
+#ifndef MODEL
 #include "tile3d.glsl"
+#endif
 
 layout(set = 2, binding = 1) uniform sampler2D uCgram;      // 256 x 1, RGB
 layout(set = 2, binding = 2) uniform sampler2D uLightMap;   // point lights, in the console's screen space
 layout(set = 2, binding = 3) uniform sampler2DShadow uShadowMap;
 layout(set = 2, binding = 4) uniform sampler2D uWorldNrm;   // the world map: a normal per tile corner, wrapping
 layout(set = 2, binding = 5) uniform sampler2D uOverlayMap; // the overlay's tilemap words: r low, g high byte
+#ifdef MODEL
+#define MODEL_TEX 6
+#define MODEL_SET 1
+#include "model3d.glsl"
+#else
+#define PACK_AT 6
+#define RECTS_AT 7
+#include "tilepack.glsl"
+// By (VRAM address / 8, palette, + 8 for sprites), 4096 a row, two to a word:
+// 0: no replacement, else the atlas entry + 1.
+layout(std430, set = 2, binding = 8) readonly buffer PackLut { uint uPackLut[]; };
+#endif
 layout(std140, set = 3, binding = 0) uniform Params {
-    vec4 uLightDir;   // towards the key light
+    vec4 uLightDir;   // towards the key light; w: 1 with uPackLut
     vec4 uKey;
     vec4 uAmbient;
     vec4 uEye;
@@ -63,6 +81,41 @@ float shadowAt(vec3 n, vec3 L)
     return v * 0.25;
 }
 
+#ifndef MODEL
+// What a quad's tile looks like at uv (0-8 px, flips applied): rgb, and
+// a < 0.5 where it is transparent.
+vec4 tileTexel(uint tile, vec2 uv)
+{
+    // Derivatives here, where the control flow is still uniform.
+    vec2 duvx = dFdx(uv), duvy = dFdy(uv);
+    bool whole = tilePacked(tile);
+    uint e = whole ? (tile & 0x3FFFFu) + 1u : 0u;
+    if (!whole && uLightDir.w > 0.5) {
+        uint row = ((tile >> 15u) & 7u) + ((tile & (1u << 19)) != 0u ? 8u : 0u);
+        uint i = row * 4096u + ((tile & 0x7FFFu) >> 3u);
+        e = (uPackLut[i >> 1u] >> ((i & 1u) * 16u)) & 0xFFFFu;
+    }
+    if (e > uint(uPackRects.length())) {   // the packs just changed
+        if (whole)
+            return vec4(0.0);
+        e = 0u;
+    }
+    if (e != 0u) {
+        packRect r = packRectOf(uPackRects[e - 1u]);
+        vec2 s = r.size / 8.0 / float(textureSize(uPackAtlas, 0).x);
+        vec4 rep = textureGrad(uPackAtlas, packAt(r, uv), duvx * s, duvy * s);
+        if (!whole && rep.a < 0.5 && (tile & (1u << 23)) != 0u)   // the back floor: the backdrop
+            return vec4(texelFetch(uCgram, ivec2(0, 0), 0).rgb, 1.0);
+        return rep;
+    }
+    int c = tileColor(tile, uv);
+    if (tileClear(tile, c))
+        return vec4(0.0);
+    int pal = ((tile & (1u << 19)) != 0u ? 128 : 0) +
+              int((tile >> 15u) & 7u) * ((tile & (1u << 18)) != 0u ? 4 : 16);
+    return vec4(texelFetch(uCgram, ivec2(c == 0 ? 0 : pal + c, 0), 0).rgb, 1.0);
+}
+
 // The overlay's color at p (map px), 2 bpp; a = 0: nothing there.
 vec4 overlayTexel(vec2 p)
 {
@@ -70,18 +123,32 @@ vec4 overlayTexel(vec2 p)
     ivec2 t = ivec2(floor(q / 8.0));
     uvec2 b = uvec2(texelFetch(uOverlayMap, t, 0).rg * 255.0 + 0.5);
     uint e = b.x | b.y << 8;
-    uint tile = ((uint(uCloudClear.z) + (e & 0x3FFu) * 8u) & 0x7FFFu) | (1u << 18u);
+    uint tile = ((uint(uCloudClear.z) + (e & 0x3FFu) * 8u) & 0x7FFFu) |
+                ((e >> 10u) & 7u) << 15u | (1u << 18u);
     vec2 uv = q - vec2(t) * 8.0;
     if ((e & 0x4000u) != 0u)
         uv.x = 8.0 - uv.x;
     if ((e & 0x8000u) != 0u)
         uv.y = 8.0 - uv.y;
-    int c = tileColor(tile, uv);
-    return c == 0 ? vec4(0.0) : vec4(texelFetch(uCgram, ivec2(int((e >> 10u) & 7u) * 4 + c, 0), 0).rgb, 1.0);
+    return tileTexel(tile, uv);
 }
+#endif
 
 void main()
 {
+#ifdef MODEL
+    const bool obj = false;
+    vec4 tex = modelTexel(vUV);
+    if (tex.a < 0.5)
+        discard;
+    vec3 col = tex.rgb;
+    vec3 n = normalize(vNrm);
+    if (dot(n, uEye.xyz - vWorld) < 0.0)   // a face seen from behind: lit as its other side
+        n = -n;
+    // The nearest of the fixed normals, for the ambient occlusion.
+    int ni = n.y > 0.7 ? 0 : abs(n.x) > abs(n.z) ? (n.x > 0.0 ? 2 : 3) : (n.z > 0.0 ? 1 : 4);
+    float amb = mix(0.85, 1.0, clamp(n.y, 0.0, 1.0));
+#else
     if (uCam.w > 0.5) {   // the overlay plane: blended over (alpha: its opacity)
         vec4 o = overlayTexel(vWorld.xz);
         if (o.a < 0.5)
@@ -103,11 +170,10 @@ void main()
         oMat = vec4(0.0, 0.0, 2.0 / 8.0, 0.0);
         return;
     }
-    int c = tileColor(vTile, vUV);
-    if (tileClear(vTile, c))
+    vec4 tex = tileTexel(vTile, vUV);
+    if (tex.a < 0.5)
         discard;
-    int pal = (obj ? 128 : 0) + int((vTile >> 15u) & 7u) * ((vTile & (1u << 18)) != 0u ? 4 : 16);
-    vec3 col = texelFetch(uCgram, ivec2(c == 0 ? 0 : pal + c, 0), 0).rgb;
+    vec3 col = tex.rgb;
 
     if (uCam.z > 0.5 && obj && (vTile & (1u << 25)) != 0u) {   // captions: flat over the picture, as the UI
         oLit = vec4(col * uDepth.z, 0.5);
@@ -118,15 +184,19 @@ void main()
     if (ni == 6)
         n = normalize(textureLod(uWorldNrm, (vWorld.xz / 8.0 + 0.5) / vec2(textureSize(uWorldNrm, 0)),
                                  0.0).rgb * 2.0 - 1.0);
+    float amb = ni == 0 || ni >= 6 ? 1.0 : 0.85;
+#endif
     vec3 L = normalize(uLightDir.xyz);
     float shade = 1.0 - uDepth.w * (1.0 - shadowAt(n, L));
+#ifndef MODEL
     if (uCloud.z > 0.0) {   // the clouds' shadows, soft: four taps where the sun's ray meets them
         vec2 q = vWorld.xz + L.xz / max(L.y, 0.2) * (uCloud.x - vWorld.y);
         shade *= 1.0 - uCloud.z * 0.25 * (overlayTexel(q + vec2(-4.0, -3.0)).a + overlayTexel(q + vec2(4.0, -3.0)).a +
                                           overlayTexel(q + vec2(-3.0, 4.0)).a + overlayTexel(q + vec2(3.0, 4.0)).a);
     }
+#endif
     vec3 flat_ = uAmbient.rgb + uKey.rgb * max(L.y, 0.05);
-    vec3 light = uAmbient.rgb * (ni == 0 || ni >= 6 ? 1.0 : 0.85) + uKey.rgb * max(dot(n, L), 0.0) * shade;
+    vec3 light = uAmbient.rgb * amb + uKey.rgb * max(dot(n, L), 0.0) * shade;
     vec3 rel = light / flat_;
     if (obj)
         rel = mix(vec3(shade), rel, 0.4);   // sprites: mostly their own shading
