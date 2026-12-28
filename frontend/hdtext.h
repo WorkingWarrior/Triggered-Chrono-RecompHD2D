@@ -66,4 +66,12 @@ int hdtext_frame(const ct_text *t, const sched_prov_px *prov, const sched_vmem *
                  int brightness, const uint8_t *bgrx, const uint8_t *layers, int scale,
                  hdtext_result *r);
 
+/* The text of the last hdtext_frame that drew a line, for showing that
+   frame's picture again when its provenance is gone (rewind): plain bytes,
+   good in this process only. The pointer holds until the next call here. */
+const void *hdtext_note(size_t *len);
+/* hdtext_frame from such a note, over the same frame's picture and layers. */
+int hdtext_frame_noted(const void *note, size_t len, const uint8_t *bgrx, const uint8_t *layers,
+                       int scale, hdtext_result *r);
+
 #endif

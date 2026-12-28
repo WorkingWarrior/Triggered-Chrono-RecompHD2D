@@ -212,6 +212,7 @@
 #include "resample.h"
 #include "saves.h"    /* port: save RAM on disk */
 #include "overlays.h"  /* port: FPS, clock, battery, play time */
+#include "savestate.h"
 #include "sched.h"
 #include "touch.h"      /* port: on-screen touch controller */
 #include "hd2d/osd_font.h" /* port: the co-op turn tag */
@@ -448,17 +449,6 @@ static char hd_font[4096];
 static int hd_font_given, hd_text_size = 100, hd_text_style;
 static hdtext_result hd_text_now;
 
-/* A state loaded since (a quick load, rewind): the text was the old
-   picture's, and the new one shows the console's glyphs until its first
-   frame ends. */
-static void hd_text_check(void)
-{
-    if (hd_text_now.bgrx && !sched_prov()) {
-        memset(&hd_text_now, 0, sizeof hd_text_now);
-        hd2d_set_text_overlay(NULL, 0, 0, 0, 0, 0, 0, 0);
-    }
-}
-
 static void hd_font_path(const char *game_id, const char *name, char *out, size_t n)
 {
     if (strchr(name, '/') || strchr(name, '\\')) {
@@ -587,6 +577,51 @@ static long quit_asked = -1;                        /* frame the question went u
 #define MAX_SHOTS 64
 static struct { long frame; const char *path; } shots[MAX_SHOTS];
 static int n_shots, shot_w = 1920, shot_h = 1080;
+
+/* Overlay texels per console pixel: the screen's scale. */
+static int hd_text_scale(void)
+{
+    int ww = 0, wh = 0;
+    if (win)
+        SDL_GetWindowSizeInPixels(win, &ww, &wh);
+    wh = wh > shot_h ? wh : shot_h;
+    return (wh + SCHED_HEIGHT - 1) / SCHED_HEIGHT;
+}
+
+static void hd_text_show(void)
+{
+    hd2d_set_text_overlay(hd_text_now.rgba, hd_text_now.w, hd_text_now.h, hd_text_now.x,
+                          hd_text_now.y, hd_text_now.cw, hd_text_now.ch, hd_text_now.gen);
+}
+
+/* Rewind shows states' pictures with no frame run: each capture keeps its
+   text along (timectl_set_note), drawn again over that picture. */
+static unsigned hd_text_load;   /* savestate_loads() of the state hd_text_now is from */
+static const void *hd_text_take(size_t *len)
+{
+    return hd_text_now.rgba ? hdtext_note(len) : NULL;
+}
+
+static void hd_text_give(const void *note, size_t len)
+{
+    memset(&hd_text_now, 0, sizeof hd_text_now);
+    if (hd2d_mode && hdtext_ready())
+        hdtext_frame_noted(note, len, sched_frame(), sched_layers(), hd_text_scale(),
+                           &hd_text_now);
+    hd_text_load = savestate_loads();
+    hd_text_show();
+}
+
+/* Any other state loaded since (a quick load): the text was the old
+   picture's, and the new one shows the console's glyphs until its first
+   frame ends. */
+static void hd_text_check(void)
+{
+    if (hd_text_now.bgrx && savestate_loads() != hd_text_load) {
+        memset(&hd_text_now, 0, sizeof hd_text_now);
+        hd2d_set_text_overlay(NULL, 0, 0, 0, 0, 0, 0, 0);
+    }
+}
 
 /* port: the touch overlay (touch.h); its GL drawer for the HD-2D path. */
 static int touch_gl_ok;
@@ -3037,19 +3072,14 @@ static void on_frame(long f)
         memset(&hd_text_now, 0, sizeof hd_text_now);
         if (hdtext_ready() && sched_prov()) {
             static ct_text txt;
-            int ww = 0, wh = 0;
-            if (win)
-                SDL_GetWindowSizeInPixels(win, &ww, &wh);
-            wh = wh > shot_h ? wh : shot_h;
-            int scale = (wh + SCHED_HEIGHT - 1) / SCHED_HEIGHT;
             const sched_ppu_state *ps = sched_ppu_state_get();
             int bright = ps ? ps->brightness : 15;
             if (!ct_text_capture(&txt))
                 hdtext_frame(&txt, sched_prov(), sched_prov_mem(), bright, sched_frame(),
-                             sched_layers(), scale, &hd_text_now);
+                             sched_layers(), hd_text_scale(), &hd_text_now);
         }
-        hd2d_set_text_overlay(hd_text_now.rgba, hd_text_now.w, hd_text_now.h, hd_text_now.x,
-                              hd_text_now.y, hd_text_now.cw, hd_text_now.ch, hd_text_now.gen);
+        hd_text_load = savestate_loads();
+        hd_text_show();
     }
     if (show)
         present_now();
@@ -3953,6 +3983,7 @@ int main(int argc, char **argv)
         qol_init(&qh, game_id, game_mode, hd2d_mode, !no_save, recording, scripted);
         timectl_set_host(&(timectl_host){qol_audio_restart, qol_pacing_reset, qol_osd, qol_paused,
                                          qol_pause_toggle, saves_after_state_load, recording});
+        timectl_set_note(hd_text_take, hd_text_give);
     }
     key_filter_init(&keys);
     frontend_ready = 1;   /* port: settings changed from here on apply live */

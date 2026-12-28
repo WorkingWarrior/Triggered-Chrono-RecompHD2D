@@ -155,6 +155,30 @@ int main(void)
     CHECK(ink > 200, "the font's text is in the overlay: %d bright texels", ink);
     CHECK(before == 0, "nothing left of the first glyph: %d texels", before);
 
+    /* From its note, over the same picture, with another drawn since. */
+    size_t len;
+    const void *live = hdtext_note(&len);
+    void *note = malloc(len);
+    memcpy(note, live, len);
+    static uint8_t was_px[W * H * 4], was_layers[W * H];
+    memcpy(was_px, r.bgrx, sizeof was_px);
+    memcpy(was_layers, r.layers, sizeof was_layers);
+    size_t ov_len = (size_t)r.w * r.h * 4;
+    uint8_t *was_ov = malloc(ov_len);
+    memcpy(was_ov, r.rgba, ov_len);
+    scene(30, 40);
+    hdtext_frame(&txt, prov, &mem, 15, px, layers, 4, &r);
+    scene(20, 150);
+    n = hdtext_frame_noted(note, len, px, layers, 4, &r);
+    CHECK(n == 1 && r.rgba && (size_t)r.w * r.h * 4 == ov_len && r.x == 20 && r.y == 150 &&
+              !memcmp(was_ov, r.rgba, ov_len) && !memcmp(was_px, r.bgrx, sizeof was_px) &&
+              !memcmp(was_layers, r.layers, sizeof was_layers),
+          "from a note: the same picture, layers and overlay");
+    hdtext_result none;
+    CHECK(hdtext_frame_noted(NULL, 0, px, layers, 4, &none) == 0 && none.bgrx == px && !none.rgba,
+          "no note: the picture as it was");
+    free(note);
+    free(was_ov);
     /* The same frame again: the same overlay (not drawn again). */
     unsigned gen = r.gen;
     hdtext_frame(&txt, prov, &mem, 15, px, layers, 4, &r);

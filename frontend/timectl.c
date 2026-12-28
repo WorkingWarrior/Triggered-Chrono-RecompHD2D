@@ -18,6 +18,8 @@ static const int speeds[] = {25, 50, 100, 200, 300, 400};
 #define N_SPEEDS (int)(sizeof speeds / sizeof *speeds)
 
 static timectl_host host;
+static const void *(*note_take)(size_t *len);
+static void (*note_give)(const void *note, size_t len);
 static int speed_pct = 100;
 static int rewind_secs = 5;
 static tcr *ring;
@@ -56,6 +58,12 @@ static void say(const char *msg)
         host.osd(msg);
     else
         fprintf(stderr, "ct: %s\n", msg);
+}
+
+void timectl_set_note(const void *(*take)(size_t *len), void (*give)(const void *note, size_t len))
+{
+    note_take = take;
+    note_give = give;
 }
 
 void timectl_set_host(const timectl_host *h)
@@ -151,8 +159,20 @@ void timectl_after_frame(void)
     uint8_t *b = savestate_save(&len, NULL);
     if (!b)
         return;
-    if (tcr_push(ring, b, len, f) == 0)
-        last_cap = f;
+    /* A ring entry: the state, the note, the state's length. */
+    size_t extra = 0;
+    const void *note = note_take ? note_take(&extra) : NULL;
+    if (!note)
+        extra = 0;
+    uint8_t *e = realloc(b, len + extra + sizeof len);
+    if (e) {
+        b = e;
+        if (extra)
+            memcpy(b + len, note, extra);
+        memcpy(b + len + extra, &len, sizeof len);
+        if (tcr_push(ring, b, len + extra + sizeof len, f) == 0)
+            last_cap = f;
+    }
     free(b);
 }
 
@@ -162,14 +182,20 @@ int timectl_rewinding(void) { return rewinding; }
 
 static void load_newest(void)
 {
-    size_t len;
+    size_t all, len = 0;
     long fr;
-    const uint8_t *b = tcr_newest(ring, &len, &fr);
+    const uint8_t *b = tcr_newest(ring, &all, &fr);
+    if (b)
+        memcpy(&len, b + all - sizeof len, sizeof len);
     const char *why = NULL;
     if (b && !savestate_load(b, len, &why)) {
         rew_loaded = 1;
         if (host.after_load)
             host.after_load();   /* the cartridge's own save RAM stays */
+        if (note_give) {
+            size_t extra = all - len - sizeof len;
+            note_give(extra ? b + len : NULL, extra);
+        }
     } else {
         fprintf(stderr, "ct: rewind: cannot load a state: %s\n", why ? why : "none");
         rew_end = 1;

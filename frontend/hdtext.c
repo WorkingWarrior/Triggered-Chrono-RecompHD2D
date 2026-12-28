@@ -90,7 +90,6 @@ void hdtext_set_style(int s) { style = s >= 0 && s <= HDTEXT_PLAIN ? s : HDTEXT_
 static uint16_t tile_of[32768];   /* VRAM word -> 1 + line * 64 + row * 32 + col */
 static uint16_t tiles_set[CT_TEXT_LINES * CT_TEXT_ROWS * CT_TEXT_COLS];
 static int n_tiles_set;
-static uint8_t mask[W * H];       /* 1 + line: a console glyph pixel of a line drawn here */
 static uint8_t keep[CT_TEXT_LINES][LINE_PX + 16];   /* columns whose console glyph stays */
 static uint8_t out_px[W * H * 4], out_layers[W * H];
 static uint8_t *ov;
@@ -104,6 +103,18 @@ typedef struct {
     int x, y;                 /* the line's top-left on the screen */
     int pal;                  /* CGRAM index of its palette's color 0 */
 } line_place;
+
+/* A frame's text and where it is: all that drawing it takes besides the
+   picture (hdtext_note). */
+typedef struct {
+    ct_text t;
+    line_place place[CT_TEXT_LINES];
+    uint16_t cgram[256];
+    int brightness;
+    uint8_t mask[W * H];      /* 1 + line: a console glyph pixel of a line drawn here */
+} text_note;
+static text_note cur;
+static uint8_t mask[W * H];   /* the same, without the glyphs that stay */
 
 static uint64_t fnv(uint64_t h, const void *p, size_t n)
 {
@@ -151,9 +162,9 @@ static void draw_glyph(uint32_t ch, float px, int by, float sx, float sy, int dx
                 blend(ox + x, oy + y, glyph_buf[y * w + x] / 255.0f, c);
 }
 
-static void rgb_of(const sched_vmem *m, int index, float bright, float out[3])
+static void rgb_of(const uint16_t *cgram, int index, float bright, float out[3])
 {
-    unsigned v = m->cgram[index & 0xFF];
+    unsigned v = cgram[index & 0xFF];
     out[0] = (float)(v & 31) / 31.0f * bright;
     out[1] = (float)((v >> 5) & 31) / 31.0f * bright;
     out[2] = (float)((v >> 10) & 31) / 31.0f * bright;
@@ -166,7 +177,7 @@ typedef struct {
 } placed;
 
 /* Lay out and draw line l (on the screen at p) into the overlay. */
-static void draw_line(const ct_text_line *ln, const line_place *p, const sched_vmem *m,
+static void draw_line(const ct_text_line *ln, const line_place *p, const uint16_t *cgram,
                       const ct_text *t, float bright, int S)
 {
     static placed pl[CT_TEXT_GLYPHS];
@@ -205,8 +216,8 @@ static void draw_line(const ct_text_line *ln, const line_place *p, const sched_v
     }
     int by = (p->y + ln->top + 8 - ov_y0) * S;   /* the console font's baseline */
     float fg[3], sh[3];
-    rgb_of(m, p->pal + t->fg, bright, fg);
-    rgb_of(m, p->pal + t->shadow, bright, sh);
+    rgb_of(cgram, p->pal + t->fg, bright, fg);
+    rgb_of(cgram, p->pal + t->shadow, bright, sh);
     if (style == HDTEXT_SHADOW) {
         int d = S / 2 > 1 ? S / 2 : 1;
         for (int k = 0; k < np; k++)
@@ -224,80 +235,14 @@ static void draw_line(const ct_text_line *ln, const line_place *p, const sched_v
         draw_glyph(pl[k].ch, pl[k].x, by, pl[k].sx, sc, 0, 0, fg);
 }
 
-int hdtext_frame(const ct_text *t, const sched_prov_px *prov, const sched_vmem *m,
-                 int brightness, const uint8_t *bgrx, const uint8_t *layers, int S,
-                 hdtext_result *r)
+/* Draw note o's text over the picture. Returns the lines drawn. */
+static int draw_note(const text_note *o, const uint8_t *bgrx, const uint8_t *layers, int S,
+                     hdtext_result *r)
 {
-    memset(r, 0, sizeof *r);
-    r->bgrx = bgrx;
-    r->layers = layers;
-    if (!F.ok || !t || !prov || !m || !t->n_lines)
-        return 0;
-    S = S < 1 ? 1 : S > 16 ? 16 : S;
+    const ct_text *t = &o->t;
+    const line_place *place = o->place;
+    const int brightness = o->brightness;
     int nl = t->n_lines < CT_TEXT_LINES ? t->n_lines : CT_TEXT_LINES;
-
-    /* Which VRAM characters are which line's tiles (lines with glyphs). */
-    for (int k = 0; k < n_tiles_set; k++)
-        tile_of[tiles_set[k]] = 0;
-    n_tiles_set = 0;
-    for (int l = 0; l < nl; l++) {
-        const ct_text_line *ln = &t->line[l];
-        if (!ln->n)
-            continue;
-        for (int row = 0; row < ln->rows && row < CT_TEXT_ROWS; row++)
-            for (int col = 0; col < ln->cols && col < CT_TEXT_COLS; col++) {
-                unsigned c = ln->chr[row][col] & 0x7FFF;
-                if (!tile_of[c]) {
-                    tile_of[c] = (uint16_t)(1 + l * 64 + row * 32 + col);
-                    tiles_set[n_tiles_set++] = (uint16_t)c;
-                }
-            }
-    }
-    if (!n_tiles_set)
-        return 0;
-
-    /* Where the lines are on the screen, and their console glyphs' pixels. */
-    line_place place[CT_TEXT_LINES];
-    memset(place, 0, sizeof place);
-    memset(mask, 0, sizeof mask);
-    /* The screen's brightness, from the console's own text pixels: what
-       it drew against the CGRAM color (fades included, however made). */
-    double lit = 0.0, ref = 0.0;
-    for (int y = 0; y < H; y++)
-        for (int x = 0; x < W; x++) {
-            const sched_prov_px *p = &prov[y * W + x];
-            if ((p->flags & SCHED_PROV_OBJ) || !(p->flags & SCHED_PROV_BPP) ||
-                (p->flags & (SCHED_PROV_HFLIP | SCHED_PROV_VFLIP)) || p->index != t->layer)
-                continue;
-            unsigned e = tile_of[p->chr & 0x7FFF];
-            if (!e)
-                continue;
-            e--;
-            int l = (int)(e / 64), row = (int)(e % 64) / 32, col = (int)(e % 32);
-            if (!place[l].found) {
-                place[l].found = 1;
-                place[l].x = x - p->u - 8 * col;
-                place[l].y = y - p->v - 8 * row;
-                place[l].pal = p->pal;
-            }
-            mask[y * W + x] = (uint8_t)(l + 1);
-            if (p->cidx == ((p->pal + t->fg) & 0xFF)) {
-                unsigned c = m->cgram[p->cidx];
-                unsigned cm = c & 31;
-                cm = ((c >> 5) & 31) > cm ? (c >> 5) & 31 : cm;
-                cm = ((c >> 10) & 31) > cm ? (c >> 10) & 31 : cm;
-                const uint8_t *f = bgrx + (size_t)(y * W + x) * 4;
-                unsigned fm = f[0] > f[1] ? f[0] : f[1];
-                fm = f[2] > fm ? f[2] : fm;
-                lit += fm;
-                ref += cm * 255.0 / 31.0;
-            }
-        }
-    double seen = ref > 0.0 ? lit / ref : -1.0;
-    if (seen >= 0.0)
-        brightness = (int)lrint((seen > 1.0 ? 1.0 : seen) * 15.0);
-    else if (brightness <= 0)
-        brightness = 15;
 
     /* The overlay's extent, the characters the font draws, and the
        console glyphs that stay (characters it can't). */
@@ -307,6 +252,7 @@ int hdtext_frame(const ct_text *t, const sched_prov_px *prov, const sched_vmem *
     int params[4] = {S, size_pct, style, brightness};
     h = fnv(h, params, sizeof params);
     memset(keep, 0, sizeof keep);
+    memcpy(mask, o->mask, sizeof mask);
     for (int l = 0; l < nl; l++) {
         const ct_text_line *ln = &t->line[l];
         if (!place[l].found || !ln->n)
@@ -326,8 +272,8 @@ int hdtext_frame(const ct_text *t, const sched_prov_px *prov, const sched_vmem *
         h = fnv(h, &place[l], sizeof place[l]);
         h = fnv(h, &l, sizeof l);
         h = fnv(h, ln->g, (size_t)ln->n * sizeof ln->g[0]);
-        uint16_t colors[2] = {m->cgram[(place[l].pal + t->fg) & 0xFF],
-                              m->cgram[(place[l].pal + t->shadow) & 0xFF]};
+        uint16_t colors[2] = {o->cgram[(place[l].pal + t->fg) & 0xFF],
+                              o->cgram[(place[l].pal + t->shadow) & 0xFF]};
         h = fnv(h, colors, sizeof colors);
     }
     if (!any)
@@ -410,7 +356,7 @@ int hdtext_frame(const ct_text *t, const sched_prov_px *prov, const sched_vmem *
         float bright = (float)(brightness < 0 ? 0 : brightness > 15 ? 15 : brightness) / 15.0f;
         for (int l = 0; l < nl; l++)
             if (place[l].found && t->line[l].n)
-                draw_line(&t->line[l], &place[l], m, t, bright, S);
+                draw_line(&t->line[l], &place[l], o->cgram, t, bright, S);
         ov_hash = h;
         ov_gen++;
     }
@@ -424,4 +370,102 @@ int hdtext_frame(const ct_text *t, const sched_prov_px *prov, const sched_vmem *
     r->gen = ov_gen;
     r->lines = lines;
     return lines;
+}
+
+int hdtext_frame(const ct_text *t, const sched_prov_px *prov, const sched_vmem *m,
+                 int brightness, const uint8_t *bgrx, const uint8_t *layers, int S,
+                 hdtext_result *r)
+{
+    memset(r, 0, sizeof *r);
+    r->bgrx = bgrx;
+    r->layers = layers;
+    if (!F.ok || !t || !prov || !m || !t->n_lines)
+        return 0;
+    S = S < 1 ? 1 : S > 16 ? 16 : S;
+    int nl = t->n_lines < CT_TEXT_LINES ? t->n_lines : CT_TEXT_LINES;
+
+    /* Which VRAM characters are which line's tiles (lines with glyphs). */
+    for (int k = 0; k < n_tiles_set; k++)
+        tile_of[tiles_set[k]] = 0;
+    n_tiles_set = 0;
+    for (int l = 0; l < nl; l++) {
+        const ct_text_line *ln = &t->line[l];
+        if (!ln->n)
+            continue;
+        for (int row = 0; row < ln->rows && row < CT_TEXT_ROWS; row++)
+            for (int col = 0; col < ln->cols && col < CT_TEXT_COLS; col++) {
+                unsigned c = ln->chr[row][col] & 0x7FFF;
+                if (!tile_of[c]) {
+                    tile_of[c] = (uint16_t)(1 + l * 64 + row * 32 + col);
+                    tiles_set[n_tiles_set++] = (uint16_t)c;
+                }
+            }
+    }
+    if (!n_tiles_set)
+        return 0;
+
+    /* Where the lines are on the screen, and their console glyphs' pixels. */
+    cur.t = *t;
+    line_place *place = cur.place;
+    memset(cur.place, 0, sizeof cur.place);
+    memset(cur.mask, 0, sizeof cur.mask);
+    memcpy(cur.cgram, m->cgram, sizeof cur.cgram);
+    /* The screen's brightness, from the console's own text pixels: what
+       it drew against the CGRAM color (fades included, however made). */
+    double lit = 0.0, ref = 0.0;
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            const sched_prov_px *p = &prov[y * W + x];
+            if ((p->flags & SCHED_PROV_OBJ) || !(p->flags & SCHED_PROV_BPP) ||
+                (p->flags & (SCHED_PROV_HFLIP | SCHED_PROV_VFLIP)) || p->index != t->layer)
+                continue;
+            unsigned e = tile_of[p->chr & 0x7FFF];
+            if (!e)
+                continue;
+            e--;
+            int l = (int)(e / 64), row = (int)(e % 64) / 32, col = (int)(e % 32);
+            if (!place[l].found) {
+                place[l].found = 1;
+                place[l].x = x - p->u - 8 * col;
+                place[l].y = y - p->v - 8 * row;
+                place[l].pal = p->pal;
+            }
+            cur.mask[y * W + x] = (uint8_t)(l + 1);
+            if (p->cidx == ((p->pal + t->fg) & 0xFF)) {
+                unsigned c = m->cgram[p->cidx];
+                unsigned cm = c & 31;
+                cm = ((c >> 5) & 31) > cm ? (c >> 5) & 31 : cm;
+                cm = ((c >> 10) & 31) > cm ? (c >> 10) & 31 : cm;
+                const uint8_t *f = bgrx + (size_t)(y * W + x) * 4;
+                unsigned fm = f[0] > f[1] ? f[0] : f[1];
+                fm = f[2] > fm ? f[2] : fm;
+                lit += fm;
+                ref += cm * 255.0 / 31.0;
+            }
+        }
+    double seen = ref > 0.0 ? lit / ref : -1.0;
+    if (seen >= 0.0)
+        brightness = (int)lrint((seen > 1.0 ? 1.0 : seen) * 15.0);
+    else if (brightness <= 0)
+        brightness = 15;
+    cur.brightness = brightness;
+    return draw_note(&cur, bgrx, layers, S, r);
+}
+
+const void *hdtext_note(size_t *len)
+{
+    *len = sizeof cur;
+    return &cur;
+}
+
+int hdtext_frame_noted(const void *note, size_t len, const uint8_t *bgrx, const uint8_t *layers,
+                       int S, hdtext_result *r)
+{
+    memset(r, 0, sizeof *r);
+    r->bgrx = bgrx;
+    r->layers = layers;
+    if (!F.ok || !note || len != sizeof cur)
+        return 0;
+    memcpy(&cur, note, sizeof cur);   /* (it needn't be aligned) */
+    return draw_note(&cur, bgrx, layers, S < 1 ? 1 : S > 16 ? 16 : S, r);
 }

@@ -108,6 +108,9 @@ int savestate_peek(const uint8_t *blob, size_t len, long *frame)
     return 0;
 }
 
+static unsigned loads;
+unsigned savestate_loads(void) { return loads; }
+
 int savestate_load(const uint8_t *blob, size_t len, const char **why)
 {
     const char *w = NULL;
@@ -144,6 +147,7 @@ int savestate_load(const uint8_t *blob, size_t len, const char **why)
             return -1;
         }
     }
+    loads++;
     ct_text_state_loaded();   /* the module's notes on the text are not state */
     return 0;
 }

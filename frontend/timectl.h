@@ -30,6 +30,7 @@
 #ifndef CT_TIMECTL_H
 #define CT_TIMECTL_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -61,6 +62,11 @@ typedef struct {
     int recording;                 /* --record is running: no rewind */
 } timectl_host;
 void timectl_set_host(const timectl_host *h);
+/* What the frontend knows of a captured frame that a state doesn't hold
+   (HD text: where the text was): take gives the bytes at a capture (NULL:
+   none), and give gets them back when rewind loads that state (NULL, 0:
+   it had none). */
+void timectl_set_note(const void *(*take)(size_t *len), void (*give)(const void *note, size_t len));
 
 /* After each sched_run_frame, between frames (with qol_after_frame): takes
    the capture when it is time. */

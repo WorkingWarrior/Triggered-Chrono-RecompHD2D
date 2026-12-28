@@ -67,6 +67,9 @@ uint8_t *savestate_save(size_t *len, const char **why);
    choice: reload another state or restart). */
 int savestate_load(const uint8_t *blob, size_t len, const char **why);
 
+/* States loaded so far: another picture than the last seen, or not. */
+unsigned savestate_loads(void);
+
 /* The header of a blob: 0 and the frame count it was taken at, or -1. */
 int savestate_peek(const uint8_t *blob, size_t len, long *frame);
 
