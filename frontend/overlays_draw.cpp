@@ -41,6 +41,8 @@ extern "C" void overlays_present(int w, int h)
         return;
     ui_frame_begin(w, h);
     ImGui::NewFrame();
-    overlays_draw(ImGui::GetForegroundDrawList(), w, h);
+    /* In the window's units: w x h is in pixels, more of them on a scaled display. */
+    ImVec2 size = ImGui::GetIO().DisplaySize;
+    overlays_draw(ImGui::GetForegroundDrawList(), (int)size.x, (int)size.y);
     ui_frame_end();
 }
