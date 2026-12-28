@@ -233,6 +233,8 @@ static struct {
     int text_w, text_h;
     unsigned text_gen;        /* hd2d_frame's, of what is in it */
     int text_ok;
+    SDL_GPUTransferBuffer *text_up;   /* its pixels on their way, text_cap bytes' room */
+    Uint32 text_cap;
     int vsync, failed;
     long shown, skipped;
     char desc[256];
@@ -869,6 +871,7 @@ void hd2d_gpu_shutdown(void)
             hd2d_gpu_end(NULL);
         SDL_WaitForGPUIdle(g.dev);
         SDL_ReleaseGPUTransferBuffer(g.dev, g.upload);
+        SDL_ReleaseGPUTransferBuffer(g.dev, g.text_up);
         SDL_ReleaseGPUSampler(g.dev, g.nearest);
         SDL_ReleaseGPUSampler(g.dev, g.linear);
         SDL_GPUTexture *t[] = {g.t_color, g.t_layer, g.t_behind, g.t_blayer, g.t_lit, g.t_mat, g.t_back, g.t_osd, g.t_emit[0],
@@ -988,6 +991,20 @@ static void osd_upload(SDL_GPUCopyPass *cp, const char *text)
     free(mask);
 }
 
+/* Room for size bytes of HD text. A buffer too small is let go: SDL frees it
+   once the frames still reading it are done. 0, or -1 without one. */
+static int text_room(Uint32 size)
+{
+    if (size <= g.text_cap)
+        return 0;
+    SDL_ReleaseGPUTransferBuffer(g.dev, g.text_up);
+    const SDL_GPUTransferBufferCreateInfo ci = {.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+                                                .size = size};
+    g.text_up = SDL_CreateGPUTransferBuffer(g.dev, &ci);
+    g.text_cap = g.text_up ? size : 0;
+    return g.text_up ? 0 : -1;
+}
+
 /* The HD text's pixels, when they are other ones than g.t_text holds. */
 static void text_upload(SDL_GPUCopyPass *cp, const hd2d_frame *f)
 {
@@ -1001,15 +1018,14 @@ static void text_upload(SDL_GPUCopyPass *cp, const hd2d_frame *f)
     if (!g.t_text)
         g.t_text = make_tex(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER,
                             f->text_w, f->text_h);
-    const size_t size = (size_t)f->text_w * (size_t)f->text_h * 4;
-    const SDL_GPUTransferBufferCreateInfo info = {.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
-                                                  .size = (Uint32)size};
-    SDL_GPUTransferBuffer *b = g.t_text ? SDL_CreateGPUTransferBuffer(g.dev, &info) : NULL;
-    void *p = b ? SDL_MapGPUTransferBuffer(g.dev, b, false) : NULL;
+    const Uint32 size = (Uint32)f->text_w * (Uint32)f->text_h * 4;
+    /* Cycled: a letter a frame, the frames still being drawn keep theirs. */
+    void *p = g.t_text && !text_room(size) ? SDL_MapGPUTransferBuffer(g.dev, g.text_up, true)
+                                           : NULL;
     if (p) {
         memcpy(p, f->text, size);
-        SDL_UnmapGPUTransferBuffer(g.dev, b);
-        copy_to(cp, b, 0, g.t_text, f->text_w, f->text_h);
+        SDL_UnmapGPUTransferBuffer(g.dev, g.text_up);
+        copy_to(cp, g.text_up, 0, g.t_text, f->text_w, f->text_h);
         g.text_w = f->text_w;
         g.text_h = f->text_h;
         g.text_gen = f->text_gen;
@@ -1017,8 +1033,6 @@ static void text_upload(SDL_GPUCopyPass *cp, const hd2d_frame *f)
     } else {
         fprintf(stderr, "hd2d_gpu: no memory for the HD text: %s\n", SDL_GetError());
     }
-    if (b)
-        SDL_ReleaseGPUTransferBuffer(g.dev, b);   /* freed once the copy is done */
 }
 
 static int draw(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe,
