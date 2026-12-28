@@ -260,8 +260,9 @@ static long audio_underruns, audio_dropped;
    successive frame edges, after the wait. */
 enum { PACE_AUTO, PACE_TIMER, PACE_VSYNC };
 static int pace_opt = PACE_AUTO, pace_vsync, log_pacing;
-static int pace_catchup;     /* vsync off for now: the sound queue ran low */
+static int pace_catchup;     /* not waiting for vsync now: the sound queue ran low */
 static long pace_catchups;   /* times that happened */
+static long pace_skips;      /* SDL_GPU: pictures left out for it */
 static struct {
     uint64_t last;
     long n, late;               /* late: over 25 ms, a missed display refresh at 60 Hz */
@@ -959,11 +960,11 @@ static int wst_places_work(void)   /* a driver that reports real window places *
            strcmp(d, "kmsdrm");
 }
 
-/* Take the window's windowed geometry (not while fullscreen: that is the
-   display's). */
+/* Take the window's windowed geometry (not while fullscreen or maximized:
+   that is the display's). */
 static void wst_track(void)
 {
-    if (!win || (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN))
+    if (!win || (SDL_GetWindowFlags(win) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED)))
         return;
     SDL_GetWindowSize(win, &wst.w, &wst.h);
     wst.have_size = 1;
@@ -2245,6 +2246,9 @@ static void gyro_frame(void)
     hd2d_set_camera_offset(gyro.tilt, gyro.yaw);
 }
 
+static void audio_added(const SDL_AudioDeviceEvent *ev);   /* (with the sound queue, below) */
+static void audio_late_open(void);
+
 /* Window, keyboard and controller events; live_buttons for pad 1. */
 static void poll_input(long f)
 {
@@ -2403,8 +2407,11 @@ static void poll_input(long f)
             pad_added(ev.gdevice.which);
         } else if (ev.type == SDL_EVENT_GAMEPAD_REMOVED) {
             pad_removed(ev.gdevice.which);
+        } else if (ev.type == SDL_EVENT_AUDIO_DEVICE_ADDED) {
+            audio_added(&ev.adevice);
         }
     }
+    audio_late_open();
     pad1_fill();   /* port */
     {   /* port: back buttons / grips -> frontend actions, on any pad */
         SDL_Gamepad *all[3] = {pad, pad2, pad3};
@@ -2529,11 +2536,12 @@ static int audio_run(int on)
                      on ? "resume" : "pause");
 }
 
-/* Opened paused; queue_audio starts it. None: the game runs silent. */
-static void audio_open(void)
+/* Opened paused; queue_audio starts it. None: the game runs silent until
+   one is plugged in (audio_added). */
+static void audio_open(SDL_AudioDeviceID id)
 {
     SDL_AudioSpec want = {SDL_AUDIO_S16, 2, RATE}, have;
-    audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &want, NULL, NULL);
+    audio = SDL_OpenAudioDeviceStream(id, &want, NULL, NULL);
     if (!audio) {
         fprintf(stderr, "ct_sdl: no audio: %s\n", SDL_GetError());
         return;
@@ -2544,6 +2552,30 @@ static void audio_open(void)
         fprintf(stderr, "ct_sdl: audio: %s, %d Hz %s, %d channels, %d-frame buffer (asked %d)\n",
                 SDL_GetCurrentAudioDriver(), have.freq, SDL_GetAudioFormatName(have.format),
                 have.channels, frames, AUDIO_BUFFER);
+}
+
+/* A game with no sound takes the first device that comes. An open stream
+   needs nothing: SDL moves it to the new default by itself. */
+static struct {
+    SDL_AudioDeviceID id;   /* 0: none came */
+    uint64_t at;            /* ms; the system picks its default just after */
+} audio_new;
+
+static void audio_added(const SDL_AudioDeviceEvent *ev)
+{
+    if (!audio && !ev->recording)
+        audio_new.id = ev->which, audio_new.at = SDL_GetTicks() + 500;
+}
+
+static void audio_late_open(void)
+{
+    if (!audio_new.id || SDL_GetTicks() < audio_new.at)
+        return;
+    if (!audio)
+        audio_open(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK);
+    if (!audio)   /* a system that names no default: this one, then */
+        audio_open(audio_new.id);
+    audio_new.id = 0;
 }
 
 /* For --require-no-underrun, before the stream closes: was sound really
@@ -2633,6 +2665,32 @@ static void set_vsync(int on)
         SDL_SetRenderVSync(ren, on);
 }
 
+/* Catching up: vsync off for now. Not with SDL_GPU, which would wait for the
+   GPU and make a new swapchain, and again for vsync on: its pictures are left
+   out instead (pace_skip). */
+static void catch_up(int on)
+{
+    pace_catchup = on;
+    pace_catchups += on;
+    if (!gpu_mode)
+        set_vsync(!on);
+}
+
+/* Leave this picture out? While behind the clock, as on_frame's sleep has
+   it, but never many in a row: a slow machine still shows the game. */
+static int pace_skip(void)
+{
+    static int row;
+    if (!gpu_mode || !pace_catchup || row >= 5 ||
+        SDL_GetPerformanceCounter() + perf_freq / 1000 < next_frame) {
+        row = 0;
+        return 0;
+    }
+    row++;
+    pace_skips++;
+    return 1;
+}
+
 /* port: one frame edge's interval into the statistics; a vsync that
    doesn't hold the frame rate near 60 Hz gives way to the timer. */
 static void pace_frame(void)
@@ -2657,11 +2715,13 @@ static void pace_frame(void)
             if (log_pacing)
                 pace_print("60", pace.wn, pace.wsum, pace.wmin, pace.wmax, pace.wlate);
             double mean = pace.wsum / pace.wn;
-            static long catchups_seen;
+            static long catchups_seen, skips_seen;
             /* Not on the first window (start-up) or one with catch-up
                frames, which run fast. */
-            int caught_up = pace_catchups != catchups_seen || pace.n == 60;
+            int caught_up = pace_catchups != catchups_seen || pace_skips != skips_seen ||
+                            pace.n == 60;
             catchups_seen = pace_catchups;
+            skips_seen = pace_skips;
             if (pace_vsync && !caught_up && (mean < 16.2 || mean > 17.4)) {
                 fprintf(stderr, "ct_sdl: pacing: vsync gives %.2f ms frames, not ~16.67: "
                                 "using the timer\n", mean);
@@ -3072,13 +3132,12 @@ static void on_frame(long f)
            waiting for vsync until the queue is back near its target. */
         int lvl = audio_queued();
         if (!pace_catchup && lvl >= 0 && lvl < 2 * AUDIO_BUFFER) {   /* two device buffers from empty */
-            pace_catchup = 1;
-            pace_catchups++;
-            set_vsync(0);
+            catch_up(1);
         } else if (pace_catchup && lvl >= AUDIO_TARGET) {
-            pace_catchup = 0;
-            set_vsync(1);
+            catch_up(0);
         }
+        if (show && pace_skip())
+            show = 0;
     }
     const uint8_t *fb = sched_frame();   /* B G R x = ARGB8888 little-endian */
     {   /* port: split screen, the plain path only */
@@ -3942,7 +4001,7 @@ int main(int argc, char **argv)
             settings_save();   /* port: remember the packs */
     }
 
-    audio_open();
+    audio_open(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK);
     rs_init(&rs, SCHED_AUDIO_HZ, RATE);
     music_set_rate(RATE);   /* port: audio packs mix at the output rate */
     print_controllers();

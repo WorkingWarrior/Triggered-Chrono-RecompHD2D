@@ -435,7 +435,8 @@ smooth it looks depends on the refresh rate:
 - **`--pacing vsync`:** paces by the display's vertical sync instead, for 60 Hz
   screens. The sound's rate control absorbs the 0.16% difference. When frames run late
   and the sound queue runs low, vsync is switched off until the queue refills, so the
-  game briefly runs a little fast instead of the sound cutting out. It isn't the default
+  game briefly runs a little fast instead of the sound cutting out. (The SDL_GPU backend
+  keeps vsync and leaves out a few pictures instead.) It isn't the default
   yet: it hasn't been measured in a real Game Mode session.
 - **`--log-pacing`:** prints frame-time statistics when started from a terminal, and
   every exit prints them for the whole run.
