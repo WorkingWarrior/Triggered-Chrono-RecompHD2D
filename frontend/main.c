@@ -2151,6 +2151,78 @@ static void pads_changed(void)
     }
 }
 
+/* port: pads 1 to 3 keep their places. Pad 1's stays free while the game is
+   paused for it, so a controller that drops out for a moment comes back as
+   the same player; going on without it gives its place to the next one. */
+static int pad1_gone;
+
+/* Does the game read this controller? */
+static int pad_in_play(SDL_JoystickID id)
+{
+    return id && (id == pad_id(pad) || (coop_players > 1 && id == pad_id(pad2)) ||
+                  (coop_players > 2 && id == pad_id(pad3)));
+}
+
+/* Into the first free place. SDL reports the ones open since the start too. */
+static void pad_added(SDL_JoystickID id)
+{
+    SDL_Gamepad **all[3] = {&pad, &pad2, &pad3};
+    int free_at = -1;
+    for (int k = 2; k >= 0; k--) {
+        if (*all[k] && pad_id(*all[k]) == id)
+            return;
+        if (!*all[k])
+            free_at = k;
+    }
+    SDL_Gamepad *c = free_at >= 0 ? SDL_OpenGamepad(id) : NULL;
+    if (!c)
+        return;
+    pads_changed();
+    *all[free_at] = c;
+    fprintf(stderr, "ct_sdl: using \"%s\" on pad %d\n", SDL_GetGamepadName(c), free_at + 1);
+    if (!free_at) {
+        pad1_gone = 0;
+        use_glyphs_of(pad);
+    }
+}
+
+static void pad_removed(SDL_JoystickID id)
+{
+    SDL_Gamepad **all[3] = {&pad, &pad2, &pad3};
+    for (int k = 0; k < 3; k++) {
+        if (!*all[k] || pad_id(*all[k]) != id)
+            continue;
+        pads_changed();
+        rumble_out_stop_all();   /* every pad still; the next frame reassigns them */
+        if (gyro_pad == *all[k])
+            gyro_pad = NULL;
+        SDL_CloseGamepad(*all[k]);
+        *all[k] = NULL;
+        pad1_gone |= !k;
+    }
+}
+
+/* Pad 1 went and the game goes on: the next one takes over. */
+static void pad1_fill(void)
+{
+    if (!pad1_gone || qol_paused())
+        return;
+    pad1_gone = 0;
+    pads_changed();   /* before the pads move up */
+    rumble_out_stop_all();
+    if (pad2) {
+        pad = pad2;
+        pad2 = pad3;
+    } else {
+        pad = pad3;
+    }
+    pad3 = NULL;
+    if (!pad)
+        pad = open_controller();
+    if (pad)
+        fprintf(stderr, "ct_sdl: \"%s\" takes over pad 1\n", SDL_GetGamepadName(pad));
+}
+
 /* port: gyro aiming, once a frame (settings.ini gyro=on). The 3D
    diorama's camera follows pad 1's gyro, if it has one. */
 static void gyro_frame(void)
@@ -2207,8 +2279,10 @@ static void poll_input(long f)
             continue;   /* port: a touch, used by the overlay */
         }
         /* port: QOL keys, the pause and the resume prompt; while the menu
-           is open, only what it watches of the window and the pads */
-        if ((!ui_is_open() ||
+           is open, only what it watches of the window and the pads. A
+           controller nobody plays with pauses nothing. */
+        if ((ev.type != SDL_EVENT_GAMEPAD_REMOVED || pad_in_play(ev.gdevice.which)) &&
+            (!ui_is_open() ||
              (ev.type >= SDL_EVENT_WINDOW_FIRST && ev.type <= SDL_EVENT_WINDOW_LAST) ||
              ev.type == SDL_EVENT_GAMEPAD_REMOVED) && qol_event(&ev, f))
             continue;
@@ -2325,39 +2399,13 @@ static void poll_input(long f)
             }
         } else if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
             key_filter_button(&keys, f);
-        } else if (ev.type == SDL_EVENT_GAMEPAD_ADDED && !pad) {
-            pad = open_controller();
-            pads_changed();   /* port */
-            if (pad) {
-                fprintf(stderr, "ct_sdl: using \"%s\" on pad 1\n", SDL_GetGamepadName(pad));
-                use_glyphs_of(pad);
-            }
-        } else if (ev.type == SDL_EVENT_GAMEPAD_ADDED) {   /* port: pads 2 and 3 */
-            if (!pad2)
-                pad2 = open_controller_except2(pad, pad3);
-            else if (!pad3)
-                pad3 = open_controller_except2(pad, pad2);
-            pads_changed();
+        } else if (ev.type == SDL_EVENT_GAMEPAD_ADDED) {
+            pad_added(ev.gdevice.which);
         } else if (ev.type == SDL_EVENT_GAMEPAD_REMOVED) {
-            pads_changed();   /* port: before the pads move up */
-            rumble_out_stop_all();   /* port: every pad still; the next frame reassigns them */
-            if (gyro_pad && !SDL_GamepadConnected(gyro_pad))
-                gyro_pad = NULL;
-            SDL_Gamepad **all[3] = {&pad, &pad2, &pad3};
-            for (int k = 0; k < 3; k++)
-                if (*all[k] && !SDL_GamepadConnected(*all[k])) {
-                    SDL_CloseGamepad(*all[k]);
-                    *all[k] = NULL;
-                }
-            if (!pad) {   /* port: the next one takes over pad 1 */
-                pad = pad2;
-                pad2 = pad3;
-                pad3 = NULL;
-            }
-            if (!pad)
-                pad = open_controller();
+            pad_removed(ev.gdevice.which);
         }
     }
+    pad1_fill();   /* port */
     {   /* port: back buttons / grips -> frontend actions, on any pad */
         SDL_Gamepad *all[3] = {pad, pad2, pad3};
         for (int k = 0; k < 3; k++)

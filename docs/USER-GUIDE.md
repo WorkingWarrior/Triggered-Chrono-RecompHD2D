@@ -539,8 +539,9 @@ It is off by default.
 ### Pause
 
 The game pauses, with **Paused** on screen, when:
-- a controller is disconnected (`pause_on_disconnect`, on by default): press a button on
-  any controller, or a key, to go on;
+- a controller in play is disconnected (`pause_on_disconnect`, on by default): press a
+  button on any controller, or a key, to go on. Reconnect player 1's controller before
+  that and it is player 1's again; go on without it and the next controller takes over;
 - the window loses focus (`pause_on_focus_loss`, `auto` by default: on, but off in
   Steam's Game Mode, where gamescope moves the focus around on its own); it goes on when
   the window has the focus again;
