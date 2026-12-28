@@ -1504,6 +1504,7 @@ static void post(const settings *s, int px, int py, int pw, int ph, int ow, int 
     int side_fill = sides;
 
     /* 5: final, with the on-screen message if any. */
+    text_upload();   /* port: first, as it binds its texture on the unit in use */
     p_glUseProgram(g.prog[pf]);
     bind_picture(pf, pw, ph, tilt);
     {
@@ -1515,7 +1516,6 @@ static void post(const settings *s, int px, int py, int pw, int ph, int ow, int 
         p_glUniform1f(U(pf, "uOsdAlpha"), g.t_osd ? osd_alpha : 0.0f);
     }
     {   /* port: HD text, over the picture where its console pixels are */
-        text_upload();
         int on = text_ov.rgba && g.t_text && !debug_view;
         p_glUniform1i(U(pf, "uText"), 15);
         bind_tex(15, on ? g.t_text : g.t_mat);
