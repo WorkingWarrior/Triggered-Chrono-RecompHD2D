@@ -664,9 +664,10 @@ as asset packs' tiles are. With no font, the pass is as before (one branch not t
 In the 3D diorama the dialogue box's window is part of BG1, which the 3D scene replaces;
 the renderer lays the box's tiles flat over the scene (below), and the text over them.
 The characters come from the game module as the game draws them, and aren't in a save
-state: after a load, a line begun before it keeps the console's glyphs, and a line drawn
-from its start is in the font (`game/ct/text.c`, `ct_module_text_loaded` in
-`runtime/module.h`).
+state: after a load, a line begun before it is read back from its tiles in VRAM, by
+fitting the console font's glyphs to it, and taken only if they make up every pixel of it;
+else it keeps the console's glyphs until it is drawn anew (`game/ct/text.c`,
+`ct_module_text_loaded` in `runtime/module.h`).
 
 ## Limits and next steps
 

@@ -217,7 +217,7 @@ typedef int (*ct_module_text_fn)(ct_text *out);
    change): a save state has just been loaded. What the module noted while
    the text was drawn is about another moment, so it must not give it any
    more: a line whose beginning it hasn't seen since has n = 0, and keeps
-   the console's glyphs. */
+   the console's glyphs, or is what sched_prov_mem's VRAM shows. */
 typedef void (*ct_module_text_loaded_fn)(void);
 /* Poses (optional, no ABI change: a module without it has none). A pose
    is one object's whole animation frame as the game assembles it, keyed
