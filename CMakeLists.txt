@@ -320,14 +320,23 @@ endif()
 # ---- engine-only programs (docs/MODULES.md) ----
 # The runtime and the empty function tables, no generated code; the game
 # code comes from a module loaded with --module.
+# The whole engine in a program: the module calls into parts of the engine the
+# program itself may not, so every engine object must be present and exported
+# (ENABLE_EXPORTS: -rdynamic). The objects themselves are linked, and the
+# libraries for what they need; as all is defined already, nothing comes from
+# the archives a second time. Not $<LINK_LIBRARY:WHOLE_ARCHIVE>: CMake before
+# 3.30 can't mix it with the plain links the other libraries bring.
+function(ct_whole_engine target)
+    foreach(lib ct_sched ct_interp ct_runtime)
+        target_sources(${target} PRIVATE $<TARGET_OBJECTS:${lib}>)
+        target_link_libraries(${target} ${lib})
+    endforeach()
+endfunction()
 function(ct_engine_exe name)
     add_executable(${name} ${ARGN})
     target_include_directories(${name} PRIVATE ${CMAKE_SOURCE_DIR}/test)
-    # Whole archives: the module calls into parts of the engine the
-    # program itself may not, so every engine object must be present and
-    # exported (ENABLE_EXPORTS: -rdynamic).
-    target_link_libraries(${name} ct_tables_empty
-        "$<LINK_LIBRARY:WHOLE_ARCHIVE,ct_sched,ct_interp,ct_runtime>")
+    target_link_libraries(${name} ct_tables_empty)
+    ct_whole_engine(${name})
     target_compile_options(${name} PRIVATE ${CT_WARN})
     set_target_properties(${name} PROPERTIES ENABLE_EXPORTS ON
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
@@ -351,9 +360,9 @@ if(CT_ANDROID)
         ${CMAKE_SOURCE_DIR}/frontend/padtest.c   # port: the controller test (padtest.h)
         ${CMAKE_SOURCE_DIR}/frontend/pack_scene.c)   # port: asset packs in the scene
     target_include_directories(main PRIVATE ${CMAKE_SOURCE_DIR}/test)
-    target_link_libraries(main ct_tables_empty
-        "$<LINK_LIBRARY:WHOLE_ARCHIVE,ct_sched,ct_interp,ct_runtime>" ct_input ct_hd2d
-        ct_packs ct_hdtext ct_menu SDL3::SDL3 android log)
+    target_link_libraries(main ct_tables_empty)
+    ct_whole_engine(main)
+    target_link_libraries(main ct_input ct_hd2d ct_packs ct_hdtext ct_menu SDL3::SDL3 android log)
     target_compile_definitions(main PRIVATE CT_GAME_ID="${CT_GAME_ID}")
     target_compile_options(main PRIVATE ${CT_WARN})
     return()   # no tests, games or install() rules on Android

@@ -122,7 +122,7 @@ Updated by `tools/progress.py` with every push; details in [game/ct/PROGRESS.md]
 
 ## Build
 
-Requirements: CMake 3.20+ (3.24+ with the SDL frontend), C11 and C++17 compilers,
+Requirements: CMake 3.20+, C11 and C++17 compilers,
 Python 3.11+, and SDL 3 (optional, for `ct_sdl`; developed with 3.4.22). SDL 3 is
 taken from the system's development package. Without one, `-DCT_SDL3_BUILD=ON`
 downloads and builds the pinned 3.4.22 release. Without SDL 3 at all, only the

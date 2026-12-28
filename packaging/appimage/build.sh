@@ -31,7 +31,7 @@ work=$(mkdir -p "${1:-$repo/build-appimage}" && cd "${1:-$repo/build-appimage}" 
 cmake=${CMAKE:-cmake}
 # Fail before the downloads, not after them.
 command -v "$cmake" >/dev/null 2>&1 || {
-    echo "build.sh: cmake not found ('$cmake'): install CMake 3.24+ or set CMAKE=/path/to/cmake" >&2
+    echo "build.sh: cmake not found ('$cmake'): install CMake 3.20+ or set CMAKE=/path/to/cmake" >&2
     exit 2
 }
 jobs=${JOBS:-$(nproc)}

@@ -21,7 +21,7 @@ image=${IMAGE:-docker.io/library/ubuntu:22.04}
 engine=${ENGINE:-$(command -v podman || command -v docker || true)}
 [ -n "$engine" ] || { echo "build-container.sh: need podman or docker" >&2; exit 2; }
 
-# CMake 3.24+ is newer than the distribution's 3.22, so it comes from PyPI.
+# CMake comes from PyPI: a newer one than the distribution's 3.22.
 "$engine" run --rm --security-opt label=disable -v "$repo:/src:ro" -v "$work:/work:rw" \
     -e JOBS="${JOBS:-$(nproc)}" "$image" sh -ec '
 export DEBIAN_FRONTEND=noninteractive

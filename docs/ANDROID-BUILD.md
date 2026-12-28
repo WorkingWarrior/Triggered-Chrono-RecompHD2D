@@ -126,8 +126,7 @@ android/
   35, ABI `arm64-v8a` only.
 - Android Gradle plugin 8.7.3 (it needs Gradle 8.9 or later), NDK
   27.2.12479018, and CMake 3.31.6 from the SDK. The root CMakeLists.txt needs
-  CMake 3.24 or later for `$<LINK_LIBRARY:WHOLE_ARCHIVE>`, so the SDK's default
-  3.22.1 isn't enough. If a different 3.24+ CMake is installed, change
+  CMake 3.20 or later. If a different one is installed, change
   `externalNativeBuild.cmake.version`.
 - The layout follows SDL 3.4.22's `android-project`. No Gradle wrapper is
   committed: build with Android Studio, or run `gradle wrapper

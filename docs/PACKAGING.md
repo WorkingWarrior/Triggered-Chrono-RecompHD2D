@@ -271,7 +271,7 @@ packaging/appimage/build-container.sh [WORKDIR]    # default: build-appimage-ubu
 It runs `build.sh` with `SDL3=build` in `docker.io/library/ubuntu:22.04` (podman or
 docker; `IMAGE=` and `ENGINE=` override), with the checkout mounted read-only. The
 result needs **glibc 2.35**: the engine's highest versioned symbol is `GLIBC_2.35` (and
-SDL's 2.34), and the bundled Python and zig need only 2.17. CMake 3.24+ comes from
+SDL's 2.34), and the bundled Python and zig need only 2.17. CMake comes from
 PyPI there; `build.sh` now unpacks its pinned Python first and gives it to CMake, since
 22.04's own is 3.10. What the host must provide is what any SDL game needs: libstdc++,
 the GL/EGL libraries of its graphics driver, and the sound server. SDL loads X11,

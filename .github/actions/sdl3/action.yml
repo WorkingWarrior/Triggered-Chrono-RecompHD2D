@@ -12,9 +12,9 @@ runs:
     - name: CMake is new enough
       shell: bash
       run: |
-        # 3.24: $<LINK_LIBRARY:WHOLE_ARCHIVE,...> in CMakeLists.txt
+        # CMakeLists.txt's cmake_minimum_required
         cmake --version | head -1
-        printf '%s\n' 3.24 "$(cmake --version | sed -n 's/^cmake version //p')" | sort -VC
+        printf '%s\n' 3.20 "$(cmake --version | sed -n 's/^cmake version //p')" | sort -VC
     - name: Development packages
       # What SDL's configure asks for (it fails without the X11 and Wayland
       # ones), and OpenGL for the frontend.
