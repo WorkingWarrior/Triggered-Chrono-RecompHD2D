@@ -175,6 +175,21 @@ static void test_rooms(void)
     CHECK(drawn(&m, 0, 20) && drawn(&m, 40, 64) && !s3d_rooms_changed(&s), "joined rooms");
     s.camera_x = 600, s.camera_y = 420;
     CHECK(!s3d_rooms_changed(&s), "joined rooms, elsewhere");
+    /* A place larger than the view with a bit cut off: drawn whole, and bounded
+       by all of it, the filling too, wherever the view is. */
+    rooms_scene(&s, 1, 0);
+    for (int y = 10; y < 40; y++)
+        for (int x = 10; x < 35; x++) {
+            cells[y * CT_SCENE_MAX_CELLS + x].cls = CT_CELL_FLOOR;
+            for (int q = 0; q < 4; q++)
+                tiles[1][(2 * y + (q >> 1)) * CT_SCENE_STRIDE + 2 * x + (q & 1)] = 1;
+        }
+    s.camera_x = s.camera_y = 200;
+    s3d_build_map(&s, &p, &m);
+    s3d_map_bounds(&b[0], &b[1], &b[2], &b[3]);
+    CHECK(drawn(&m, 0, 9) && drawn(&m, 40, 64) && b[0] == 0 && b[2] == 1024, "one place");
+    s.camera_x = 600, s.camera_y = 420;
+    CHECK(!s3d_rooms_changed(&s), "one place, elsewhere");
     /* The player walks on the filling: it is none. */
     rooms_scene(&s, 1, 0);
     s.n_objects = 1, s.player = 0;

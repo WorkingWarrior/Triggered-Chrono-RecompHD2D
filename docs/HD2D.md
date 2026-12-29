@@ -327,8 +327,10 @@ Where these are wrong:
   screen, the console's BG1 pixels are compared with the scene's tile decoded from VRAM
   and CGRAM (`s3d_box_mask` in `hd2d.c`); a run of at least 16 differing tiles across a
   row, near UI text, is a box, and the console's pixels there are laid flat with the UI.
-  Without text (a box opening or closing) so is a row that came to differ while the view
-  stood still, two frames later, unless more than 12 rows did. Scattered
+  A box opening or closing ends within a tile, so this goes on by screen line
+  (`s3d_box_grow`): wide lines next to such a box, or where it was up to half a second
+  ago, or, without any text, that came to differ while the view stood still, two frames
+  later, unless more than 96 did. Scattered
   differences (tiles the game changed, color math) are left alone, and so is a frame
   where most tiles differ.
 - Sprites are flat cut-outs; one that the original split between priorities (half
@@ -344,8 +346,10 @@ Where these are wrong:
   cells of one color, or the map's commonest cell where a third of the map is that and it
   is blocked or of one color. A room is a part of what is left that hangs together (also
   by corners) and has cells to walk on; the rest, and a map where the player stands on
-  the filling, is drawn whole. Two rooms with a common wall count as one, and an outdoor
-  island apart from the others comes only with the console's view of it.
+  the filling, is drawn whole, and so is one that is mainly one place: a part larger than
+  the console's view both ways with two thirds of all parts' cells, or any part that
+  large where the void is under an eighth of the map. Two rooms with a common wall count
+  as one, and a small outdoor island may come only with the console's view of it.
   `CT_HD2D_ROOMS=1` prints what was found at each build of a map.
 
 The camera can be changed with `CT_HD2D_3D`, a comma-separated list:

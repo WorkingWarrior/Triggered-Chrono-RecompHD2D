@@ -408,6 +408,32 @@ int s3d_rooms_changed(const ct_scene *s)
            memcmp(seen, rooms.shown, sizeof seen);
 }
 
+/* Whether one room is the map itself: larger than the console's view both ways,
+   and two thirds of all rooms' cells, or (any) however much. */
+static int main_part(const ct_scene *s, int any)
+{
+    static struct { int n, x0, y0, x1, y1; } part[ROOMS + 1];
+    int all = 0;
+    memset(part, 0, sizeof part);
+    for (int y = 0; y < s->map_h; y++)
+        for (int x = 0; x < s->map_w; x++) {
+            int id = rooms.label[y][x];
+            if (!rooms.is_room[id])
+                continue;
+            all++;
+            if (!part[id].n++)
+                part[id].x0 = part[id].x1 = x, part[id].y0 = part[id].y1 = y;
+            part[id].x0 = x < part[id].x0 ? x : part[id].x0;
+            part[id].x1 = x > part[id].x1 ? x : part[id].x1;
+            part[id].y1 = y > part[id].y1 ? y : part[id].y1;
+        }
+    for (int k = 1; k <= rooms.n; k++)
+        if (part[k].x1 - part[k].x0 >= 16 && part[k].y1 - part[k].y0 >= 14 &&
+            (any || part[k].n * 3 >= all * 2))
+            return 1;
+    return 0;
+}
+
 /* Sets bounds, and returns the scene to build: s, or it without the rooms
    the console's view shows nothing of. */
 static const ct_scene *pick_rooms(const ct_scene *s)
@@ -427,7 +453,16 @@ static const ct_scene *pick_rooms(const ct_scene *s)
             nrooms += rooms.is_room[k];
         hidden = seen && seen < nrooms;
         split = nrooms > 0;
-        if (nrooms < 2)
+        /* A place of its own with bits cut off, not a house: the map as it is. */
+        int nv = 0;
+        for (int y = 0; y < s->map_h; y++)
+            for (int x = 0; x < s->map_w; x++)
+                nv += vd[y][x];
+        if (nrooms && main_part(s, nv * 8 < s->map_w * s->map_h)) {
+            hidden = 0;
+            split = -2;
+        }
+        if (nrooms < 2 || split < 0)
             rooms.n = 0;   /* nothing to change with the view */
     }
     for (int whole = split <= 0; whole < 2; whole++) {
@@ -457,7 +492,8 @@ static const ct_scene *pick_rooms(const ct_scene *s)
                 "scene3d: map 0x%03x, view %d,%d: %d void cells of %d (filling: %s), %s, "
                 "%d rooms shown of %d; bounds %d,%d-%d,%d\n",
                 (unsigned)s->map_id, (int)s->camera_x, (int)s->camera_y, nv, s->map_w * s->map_h,
-                fill < 0 ? "empty" : "blank cells", split < 0 ? "the player stands in it"
+                fill < 0 ? "empty" : "blank cells",
+                split == -1 ? "the player stands in it" : split == -2 ? "one place"
                 : hidden ? "split" : "whole",
                 shown, of, bounds[0], bounds[1], bounds[2], bounds[3]);
     }

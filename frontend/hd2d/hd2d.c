@@ -2306,6 +2306,118 @@ static void s3d_light_view(const s3d_cam *c, const float *L, float *lmvp)
    their ambient occlusion, EASU up to the picture size when the render
    scale is below 1, the UI on top at the picture size. post() reads the
    result (bind_picture). */
+/* s3d_box_mask's comparison by screen line and tile, and what it remembers. */
+typedef struct {
+    uint8_t diff[SCHED_HEIGHT][33];   /* the tile's pixels in that line that differ, bits */
+    uint8_t seen[SCHED_HEIGHT][33];   /* and how many of them are BG1's */
+} s3d_box_lines;
+typedef struct {
+    uint8_t on[SCHED_HEIGHT][33], age[SCHED_HEIGHT][33];
+    uint8_t hold[SCHED_HEIGHT];
+    int ok, cx, cy;
+    uint32_t gen;
+} s3d_box_past;
+
+/* The span of 16 or more tiles in a row of a line, a quarter of them at most
+   in gaps of up to 3; returns its length, 0: none. */
+static int s3d_box_span(const uint8_t *on, int min, int *c0)
+{
+    int from = -1, last = 0, best = 0, n = 0;
+    for (int c = 0; c <= 33; c++) {
+        if (c < 33 && on[c] >= min) {
+            if (from < 0)
+                from = c, n = 0;
+            last = c;
+            n++;
+        } else if (from >= 0 && (c == 33 || c - last > 3)) {
+            if (last - from + 1 > best && n * 4 >= (last - from + 1) * 3)
+                best = last - from + 1, *c0 = from;
+            from = -1;
+        }
+    }
+    return best >= 16 ? best : 0;
+}
+
+/* A box that is part of a tile high, as it opens and closes, line by line. The
+   mask holds the whole tiles of one with text. A wide enough span of differing
+   pixels is more of it: next to that box; where it was, for half a second
+   after its text is gone; or, without any text, where it has come while the
+   view stood still, which what the console always shows there and the scene
+   doesn't (the void below a map) has not. That takes two frames, as an
+   animated tile or color can be a frame apart; lines next to such ones count
+   at once, and a line alone never does. Returns nonzero if it added any. */
+static int s3d_box_grow(const s3d_box_lines *ln, s3d_box_past *was, int cx, int cy, uint32_t gen,
+                        uint8_t *mask)
+{
+    enum { NONE, NEW, BOX };
+    uint8_t kind[SCHED_HEIGHT] = {0}, wide[SCHED_HEIGHT], on[33];
+    int c0 = 0, came = 0, any = 0;
+    int still = was->ok && was->cx == cx && was->cy == cy && was->gen == gen;
+    if (!still)
+        memset(was->age, 0, sizeof was->age);
+    if (was->gen != gen)
+        memset(was->hold, 0, sizeof was->hold);
+    for (int y = 0; y < SCHED_HEIGHT; y++) {
+        for (int c = 0; c < 33; c++) {
+            int n = 0;
+            for (int b = ln->diff[y][c]; b; b &= b - 1)
+                n++;
+            on[c] = n >= 2 && n * 2 >= ln->seen[y][c];
+            uint8_t *age = &was->age[y][c];
+            if (!on[c])
+                *age = 0;
+            else if (*age ? *age < 255 : still && !was->on[y][c])
+                ++*age;
+        }
+        memcpy(was->on[y], on, sizeof on);
+        wide[y] = s3d_box_span(on, 1, &c0) > 0;
+        if (memchr(mask + y * SCHED_WIDTH, 1, SCHED_WIDTH)) {
+            was->hold[y] = 30;
+            kind[y] = BOX;
+        } else if (was->hold[y]) {
+            was->hold[y]--;
+            kind[y] = wide[y] ? BOX : NONE;
+        } else if (s3d_box_span(was->age[y], 1, &c0)) {
+            kind[y] = s3d_box_span(was->age[y], 2, &c0) ? BOX : NEW;
+            came++;
+        }
+    }
+    was->ok = 1, was->cx = cx, was->cy = cy, was->gen = gen;
+    /* More lines at once than a box has: a flash, a fade of the colors. */
+    for (int y = 0; came > 96 && y < SCHED_HEIGHT; y++)
+        if (!was->hold[y])
+            kind[y] = NONE;
+    for (int y = 0; y < SCHED_HEIGHT; y++)
+        if (kind[y] && !(y && kind[y - 1]) && !(y + 1 < SCHED_HEIGHT && kind[y + 1]))
+            kind[y] = NONE;
+    /* Next to a box: up to a tile more of one with text, all that is new. */
+    for (int y = 1, more = 0; y < SCHED_HEIGHT; y++) {
+        more = was->hold[y - 1] == 30 ? 7 : more - 1;
+        if (kind[y - 1] == BOX && (kind[y] == NEW || (wide[y] && more > 0)))
+            kind[y] = BOX;
+    }
+    for (int y = SCHED_HEIGHT - 2, more = 0; y >= 0; y--) {
+        more = was->hold[y + 1] == 30 ? 7 : more - 1;
+        if (kind[y + 1] == BOX && (kind[y] == NEW || (wide[y] && more > 0)))
+            kind[y] = BOX;
+    }
+    for (int y = 0; y < SCHED_HEIGHT; y++) {
+        int n = kind[y] == BOX ? s3d_box_span(was->on[y], 1, &c0) : 0;
+        if (!n)
+            continue;
+        any = 1;
+        /* The whole span, and the pixels that differ of the tiles beside it. */
+        for (int c = c0 > 0 ? c0 - 1 : 0; c < 33 && c <= c0 + n; c++)
+            for (int u = 0; u < 8; u++) {
+                int x = c * 8 - (cx & 7) + u;
+                if (x >= 0 && x < SCHED_WIDTH &&
+                    ((c >= c0 && c < c0 + n) || (ln->diff[y][c] >> u & 1)))
+                    mask[y * SCHED_WIDTH + x] = 1;
+            }
+    }
+    return any;
+}
+
 /* Console pixels the 3D scene doesn't hold: the scene's BG1 is the map as
    the game keeps it, but the console's BG1 can show more, drawn into its
    tilemap only (a text box's window, under its BG3 text). Per 8x8 tile of
@@ -2320,15 +2432,12 @@ static const uint8_t *s3d_box_mask(const ct_scene *sc, const uint8_t *bgrx,
 {
     static uint8_t mask[SCHED_WIDTH * SCHED_HEIGHT];
     static int was_set;
-    /* A box opening or closing has no text in it. It is told from what the
-       console always shows there and the scene doesn't (the void below a map)
-       by having come while the view stood still: how many frames ago, per
-       tile; 0: always there. Two, as an animated tile or color can be a frame
-       apart. */
-    static struct { uint8_t mk[29][33], age[29][33]; int ok, cx, cy; uint32_t gen; } was;
+    static s3d_box_past was;
     memset(mask, 0, sizeof mask);
     int any = 0;
     uint8_t mk[29][33];   /* marked tiles, from the camera's top-left one */
+    static s3d_box_lines ln;
+    memset(&ln, 0, sizeof ln);
     memset(mk, 0, sizeof mk);
     const ct_scene_layer *L = &sc->layer[0];
     if (ui_z >= 0 && sc->mode == CT_SCENE_FIELD && L->present && L->tiles && sc->vram &&
@@ -2344,7 +2453,7 @@ static const uint8_t *s3d_box_mask(const ct_scene *sc, const uint8_t *bgrx,
                 uint16_t e = tx >= 0 && ty >= 0 && tx < tw && ty < th
                                  ? L->tiles[ty * CT_SCENE_STRIDE + tx] : 0;
                 uint32_t a = (L->chr_base + (e & 0x3FFu) * 16u) & 0x7FFFu;
-                int seen = 0, diff = 0;
+                int seen = 0, diff = 0, c0 = tx - (cx >> 3);
                 for (int v = 0; v < 8; v++) {
                     int y = ty * 8 - cy + v;
                     if (y < 0 || y >= SCHED_HEIGHT)
@@ -2360,19 +2469,23 @@ static const uint8_t *s3d_box_mask(const ct_scene *sc, const uint8_t *bgrx,
                         int ci = (w0 >> sh & 1) | (w0 >> (sh + 8) & 1) << 1 |
                                  (w1 >> sh & 1) << 2 | (w1 >> (sh + 8) & 1) << 3;
                         seen++;
+                        ln.seen[y][c0]++;
                         if (!ci) {
                             diff++;
+                            ln.diff[y][c0] |= (uint8_t)(1 << u);
                             continue;
                         }
                         uint16_t c = sc->cgram[(L->pal_base + ((e >> 10) & 7) * 16 + ci) & 255];
                         const uint8_t *p = &bgrx[k * 4];
-                        diff += abs(p[2] - lev[c & 31]) > 8 || abs(p[1] - lev[c >> 5 & 31]) > 8 ||
+                        int d = abs(p[2] - lev[c & 31]) > 8 || abs(p[1] - lev[c >> 5 & 31]) > 8 ||
                                 abs(p[0] - lev[c >> 10 & 31]) > 8;
+                        diff += d;
+                        ln.diff[y][c0] |= (uint8_t)(d << u);
                     }
                 }
                 if (diff < 6 || diff * 2 < seen)
                     continue;
-                mk[ty - (cy >> 3)][tx - (cx >> 3)] = 1;
+                mk[ty - (cy >> 3)][c0] = 1;
             }
         /* A box is a band of tiles across the screen with the UI's text
            in it: runs of at least 16 marked tiles in a row, within 10
@@ -2381,27 +2494,6 @@ static const uint8_t *s3d_box_mask(const ct_scene *sc, const uint8_t *bgrx,
            the void below a map, which the console fills and the scene
            doesn't). HD text counts as the UI's: its console pixels are out
            of the layers. */
-        int still = was.ok && was.cx == cx && was.cy == cy && was.gen == sc->map_generation;
-        if (!still)
-            memset(was.age, 0, sizeof was.age);
-        int come[29] = {0}, ncome = 0;   /* rows with 16 or more new tiles side by side */
-        for (int r = 0; r < 29; r++) {
-            int run = 0;
-            for (int c = 0; c < 33; c++) {
-                uint8_t *age = &was.age[r][c];
-                if (!mk[r][c])
-                    *age = 0;
-                else if (*age ? *age < 255 : still && !was.mk[r][c])
-                    ++*age;
-                run = *age >= 2 ? run + 1 : 0;
-                come[r] |= run >= 16;
-            }
-            ncome += come[r];
-        }
-        memcpy(was.mk, mk, sizeof mk);
-        was.ok = 1, was.cx = cx, was.cy = cy, was.gen = sc->map_generation;
-        if (ncome > 12)   /* more than a box: a flash, a fade of the colors */
-            memset(come, 0, sizeof come);
         int text_row[29] = {0};
         for (int y = 0; text_ov.rgba && y < SCHED_HEIGHT; y++)
             if ((float)y >= text_ov.y && (float)y < text_ov.y + text_ov.ch)
@@ -2418,23 +2510,23 @@ static const uint8_t *s3d_box_mask(const ct_scene *sc, const uint8_t *bgrx,
             int near = 0;
             for (int t = r - 10; t <= r + 10 && !near; t++)
                 near = t >= 0 && t < 29 && text_row[t];
-            for (int c0 = 0; (near || come[r]) && c0 < 33;) {
+            for (int c0 = 0; near && c0 < 33;) {
                 int c1 = c0;
-                while (c1 < 33 && mk[r][c1] && (near || was.age[r][c1] >= 2))
+                while (c1 < 33 && mk[r][c1])
                     c1++;
                 for (int c = c0; c1 - c0 >= 16 && c < c1; c++) {
                     any = 1;
                     for (int v = 0; v < 8; v++)
                         for (int u = 0; u < 8; u++) {
                             int x = ((cx >> 3) + c) * 8 - cx + u, y = ((cy >> 3) + r) * 8 - cy + v;
-                            if (x >= 0 && x < SCHED_WIDTH && y >= 0 && y < SCHED_HEIGHT &&
-                                (near || (layers[y * SCHED_WIDTH + x] & 7) == 0))
+                            if (x >= 0 && x < SCHED_WIDTH && y >= 0 && y < SCHED_HEIGHT)
                                 mask[y * SCHED_WIDTH + x] = 1;
                         }
                 }
                 c0 = c1 > c0 ? c1 : c0 + 1;
             }
         }
+        any |= s3d_box_grow(&ln, &was, cx, cy, sc->map_generation, mask);
     } else {
         was.ok = 0;
     }
