@@ -513,6 +513,13 @@ if(SDL3_FOUND)
     target_link_libraries(test_qol ct_input ct_hd2d ct_sched ct_tables_empty ct_packs)   # port: ct_packs: the menu's thumbnails
     target_compile_options(test_qol PRIVATE ${CT_WARN})
     add_test(NAME qol COMMAND test_qol)
+    add_executable(test_state_files test/test_state_files.c frontend/qol.c frontend/saves.c)
+    target_include_directories(test_state_files PRIVATE test)
+    target_link_libraries(test_state_files ct_input ct_hd2d ct_sched ct_tables_empty ct_packs)
+    target_compile_options(test_state_files PRIVATE ${CT_WARN})
+    target_compile_definitions(test_state_files PRIVATE CT_TEST_ROM="${CT_TEST_ROM}")
+    add_dependencies(test_state_files ct_test_rom)
+    add_test(NAME state_files COMMAND test_state_files)
     # port: time controls (frontend/timectl.h): the rewind ring's delta and
     # caps, the speed steps and pacing schedule, the actions, no ROM
     add_executable(test_timectl test/test_timectl.c)

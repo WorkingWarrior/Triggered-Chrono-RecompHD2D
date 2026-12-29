@@ -108,44 +108,65 @@ int savestate_peek(const uint8_t *blob, size_t len, long *frame)
     return 0;
 }
 
+/* Walks a blob's sections: loading 1 loads them, 2 only checks them. */
+static void read_sections(ss_io *s, int loading, const uint8_t *blob, size_t len)
+{
+    memset(s, 0, sizeof *s);
+    s->loading = loading;
+    s->version = get32(blob + 8);
+    s->in = blob;
+    s->in_len = len;
+    s->pos = HEAD_LEN;
+    walk(s);
+    if (!s->err && s->pos != len)
+        s->err = "the state has trailing data";
+}
+
+savestate_kind savestate_check(const uint8_t *blob, size_t len, const char **why)
+{
+    savestate_kind kind = SAVESTATE_OK;
+    const char *w = NULL;
+    uint8_t sha[20];
+    rom_sha1_bin(sha);
+    if (savestate_peek(blob, len, NULL)) {
+        kind = SAVESTATE_DAMAGED;
+        w = "not a save state";
+    } else if (get32(blob + 8) != SAVESTATE_VERSION && get32(blob + 8) != 1) {
+        kind = SAVESTATE_OTHER_BUILD;
+        w = "a save state of another format version";
+    } else if (get32(blob + 12) > CT_MODULE_ABI || get32(blob + 12) < SAVESTATE_ABI_MIN) {
+        kind = SAVESTATE_OTHER_BUILD;
+        w = "a save state from another engine version (module ABI)";
+    } else if (memcmp(blob + 16, sha, 20)) {
+        kind = SAVESTATE_OTHER_ROM;
+        w = "a save state for another ROM";
+    } else {
+        ss_io s;
+        read_sections(&s, 2, blob, len);
+        if (s.err)
+            kind = s.other_build ? SAVESTATE_OTHER_BUILD : SAVESTATE_DAMAGED;
+        w = s.err;
+    }
+    if (kind && why)
+        *why = w;
+    return kind;
+}
+
 static unsigned loads;
 unsigned savestate_loads(void) { return loads; }
 
 int savestate_load(const uint8_t *blob, size_t len, const char **why)
 {
-    const char *w = NULL;
-    uint8_t sha[20];
-    rom_sha1_bin(sha);
-    if (savestate_peek(blob, len, NULL))
-        w = "not a save state";
-    else if (get32(blob + 8) != SAVESTATE_VERSION && get32(blob + 8) != 1)
-        w = "a save state of another format version";
-    else if (get32(blob + 12) > CT_MODULE_ABI || get32(blob + 12) < SAVESTATE_ABI_MIN)
-        w = "a save state from another engine version (module ABI)";
-    else if (memcmp(blob + 16, sha, 20))
-        w = "a save state for another ROM";
-    if (w) {
-        if (why)
-            *why = w;
+    /* The check of every section changes nothing, so a state that can't be
+       loaded leaves the machine as it was. */
+    if (savestate_check(blob, len, why))
         return -1;
-    }
-    /* Twice: a check of every section's layout that changes nothing, then
-       the load, so a state from another build leaves the machine as it was. */
-    for (int pass = 2; pass >= 1; pass--) {
-        ss_io s = {0};
-        s.loading = pass;
-        s.version = get32(blob + 8);
-        s.in = blob;
-        s.in_len = len;
-        s.pos = HEAD_LEN;
-        walk(&s);
-        if (!s.err && s.pos != len)
-            s.err = "the state has trailing data";
-        if (s.err) {
-            if (why)
-                *why = s.err;
-            return -1;
-        }
+    ss_io s;
+    read_sections(&s, 1, blob, len);
+    if (s.err) {
+        if (why)
+            *why = s.err;
+        return -1;
     }
     loads++;
     ct_text_state_loaded();   /* the module's notes on the text are not state */
@@ -204,20 +225,25 @@ int savestate_write_file(const char *path, const char **why)
     return 0;
 }
 
-int savestate_read_file(const char *path, const char **why)
+/* The whole file, malloc'd, or NULL with *kind and *why. */
+static uint8_t *read_all(const char *path, size_t *out_len, savestate_kind *kind,
+                         const char **why)
 {
     FILE *f = fopen(path, "rb");
+    *kind = SAVESTATE_UNREADABLE;
     if (!f) {
+        if (errno == ENOENT)
+            *kind = SAVESTATE_MISSING;
         if (why)
             *why = strerror(errno);
-        return -1;
+        return NULL;
     }
     size_t cap = 1u << 20, len = 0;
     uint8_t *buf = malloc(cap);
     while (buf) {
         size_t n = fread(buf + len, 1, cap - len, f);
         len += n;
-        if (len < cap)
+        if (len < cap || cap > 16u << 20)   /* far more than any state: not one */
             break;
         uint8_t *b = realloc(buf, cap * 2);
         if (!b) {
@@ -233,9 +259,31 @@ int savestate_read_file(const char *path, const char **why)
     if (!buf || err) {
         free(buf);
         if (why)
-            *why = buf ? "read error" : "out of memory";
-        return -1;
+            *why = err ? "read error" : "out of memory";
+        return NULL;
     }
+    *out_len = len;
+    return buf;
+}
+
+savestate_kind savestate_check_file(const char *path, const char **why)
+{
+    size_t len;
+    savestate_kind kind;
+    uint8_t *buf = read_all(path, &len, &kind, why);
+    if (buf)
+        kind = savestate_check(buf, len, why);
+    free(buf);
+    return kind;
+}
+
+int savestate_read_file(const char *path, const char **why)
+{
+    size_t len;
+    savestate_kind kind;
+    uint8_t *buf = read_all(path, &len, &kind, why);
+    if (!buf)
+        return -1;
     int r = savestate_load(buf, len, why);
     free(buf);
     return r;

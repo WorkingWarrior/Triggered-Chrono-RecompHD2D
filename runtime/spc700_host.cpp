@@ -261,6 +261,8 @@ extern "C" void spc_host_state(ss_io *s)
     if (s->version >= 2) {
         ss_begin(s, "SPCI");
         ss_bytes(s, n, sizeof n);
+        if (s->loading == 2 && !s->err)   /* a check: the state's, not this machine's */
+            memcpy(n, s->in + s->pos - sizeof n, sizeof n);
         ss_bytes(s, rec, sizeof rec);
         ss_end(s);
     } else {

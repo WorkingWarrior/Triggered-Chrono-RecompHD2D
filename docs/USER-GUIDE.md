@@ -478,7 +478,7 @@ A save state is the whole console at one moment, separate from the game's own sa
 | F6 | L4 | Quick save |
 | F9 | R4 | Quick load |
 | Shift+F6 / Shift+F9 | | Save to / load the selected slot (1-4) |
-| F7 | | Select the next slot; the message says whether it is empty |
+| F7 | | Select the next slot; the message says whether it is empty or can't be loaded |
 
 Quick save, quick load, fast-forward and the screenshot are the frontend's actions: their
 keys and back buttons can be changed in `settings.ini` (see [Quick keys and back
@@ -498,6 +498,10 @@ shared. A state is about 600 KB.
   it is on disk, so loading an old state never undoes a save you made in the game.
 - A state only loads in the same engine version and with the same ROM. Another one is
   refused with a message; nothing changes.
+- A slot whose file can't be loaded is grey in the menu and says why: *Damaged* (cut short
+  or overwritten, by a full disk or a power cut, say), *From another version*, *For another
+  ROM* or *Cannot be read*. You can still save over it. Wrong bytes in an otherwise whole
+  file aren't noticed: a state has no checksum.
 - While `--record` is recording, loading is refused: the recording couldn't replay it.
 
 ### Resume where you left off
@@ -508,6 +512,9 @@ system goes to sleep. The next start shows **Resume? [A] yes [B] no** (with your
 controller's buttons): **A** (or Enter)
 carries on from there, **B** (or Esc) starts the game from the beginning and keeps the
 old resume point as `auto-previous.state`, in case you pressed it by mistake.
+
+A resume point that can't be loaded isn't asked about: a message says why, and the game
+starts from the beginning. The next quit replaces it.
 
 Nothing is saved if less than a second was played, so quitting at the question keeps the
 resume point you had. `--no-resume` skips the question for one start, `resume=off` in

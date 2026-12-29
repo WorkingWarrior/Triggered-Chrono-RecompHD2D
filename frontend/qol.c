@@ -4,6 +4,7 @@
  * Quality of life (qol.h). */
 #include "qol.h"
 
+#include <ctype.h>
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -601,12 +602,62 @@ void qol_load_slot(int s)
 void qol_quicksave(void) { qol_save_slot(0); }
 void qol_quickload(void) { qol_load_slot(0); }
 
+/* What is in the slot's file (savestate_check_file), looked at again when the
+   file changes: the menu asks each time it draws. *why (may be NULL): the
+   reason when it can't be loaded. */
+static savestate_kind slot_kind(int s, const char **why)
+{
+    static struct {
+        int known;
+        time_t mtime;
+        off_t size;
+        ino_t ino;
+        savestate_kind kind;
+        char why[96];
+    } cache[SLOT_AUTO + 1];
+    char p[4200];
+    struct stat st = {0};
+    slot_path(p, sizeof p, s, "state");
+    if (stat(p, &st) && errno == ENOENT) {
+        cache[s].known = 0;
+        if (why)
+            *why = "no such file";
+        return SAVESTATE_MISSING;
+    }
+    if (!cache[s].known || cache[s].mtime != st.st_mtime || cache[s].size != st.st_size ||
+        cache[s].ino != st.st_ino) {
+        const char *w = "";
+        cache[s].kind = savestate_check_file(p, &w);
+        snprintf(cache[s].why, sizeof cache[s].why, "%s", w);
+        cache[s].mtime = st.st_mtime, cache[s].size = st.st_size, cache[s].ino = st.st_ino;
+        cache[s].known = 1;
+        if (cache[s].kind)
+            fprintf(stderr, "ct_sdl: %s: %s\n", p, w);
+    }
+    if (why)
+        *why = cache[s].why;
+    return cache[s].kind;
+}
+
+static const char *kind_text(savestate_kind k)
+{
+    switch (k) {
+    case SAVESTATE_OK: return "";
+    case SAVESTATE_MISSING: return "empty";
+    case SAVESTATE_UNREADABLE: return "cannot be read";
+    case SAVESTATE_DAMAGED: return "damaged";
+    case SAVESTATE_OTHER_BUILD: return "from another version";
+    case SAVESTATE_OTHER_ROM: return "for another ROM";
+    }
+    return "";
+}
+
 void qol_slot_next(void)
 {
     slot = slot % 4 + 1;
-    char msg[48], p[4200];
-    slot_path(p, sizeof p, slot, "state");
-    snprintf(msg, sizeof msg, "Slot %d%s", slot, access(p, F_OK) ? " (empty)" : "");
+    char msg[64];
+    savestate_kind k = slot_kind(slot, NULL);
+    snprintf(msg, sizeof msg, k ? "Slot %d (%s)" : "Slot %d", slot, kind_text(k));
     qol_osd(msg);
 }
 
@@ -651,12 +702,14 @@ static int do_load(int s)
     char path[4200], label[32], msg[64];
     slot_label(label, sizeof label, s);
     slot_path(path, sizeof path, s, "state");
-    if (access(path, F_OK)) {
-        snprintf(msg, sizeof msg, "%s: empty", label);
+    const char *why = NULL;
+    savestate_kind k = slot_kind(s, &why);
+    if (k) {
+        snprintf(msg, sizeof msg, "%s: %s", label, kind_text(k));
         qol_osd(msg);
+        fprintf(stderr, "ct_sdl: %s: %s\n", path, why);
         return -1;
     }
-    const char *why = NULL;
     if (savestate_read_file(path, &why)) {
         snprintf(msg, sizeof msg, "%s: cannot load (see the log)", label);
         qol_osd(msg);
@@ -909,10 +962,14 @@ void qol_init(const qol_host *h, const char *game_id, int gm, int hd, int states
             fprintf(stderr, "ct_sdl: started from the state %s (frame %ld)\n", load_opt,
                     sched_frame_count());
     } else if (states_on && set.resume == ON && !no_resume_opt && !scripted && !recording) {
-        char p[4200];
-        slot_path(p, sizeof p, SLOT_AUTO, "state");
-        if (!access(p, F_OK))
+        savestate_kind k = slot_kind(SLOT_AUTO, NULL);
+        if (!k) {
             pause_set(P_PROMPT);   /* "Resume?" until answered */
+        } else if (k != SAVESTATE_MISSING) {   /* nothing to ask: say why */
+            char msg[64];
+            snprintf(msg, sizeof msg, "Resume point: %s", kind_text(k));
+            qol_osd(msg);
+        }
     }
     if (states_on && set.resume == ON)
         sleep_watch_init();
@@ -1339,14 +1396,10 @@ static int q_states(void *u) { (void)u; return states_on; }
 static int q_plain(void *u) { (void)u; return !hd2d; }
 
 /* Save state slots: 0 quick, 1-4, SLOT_AUTO the resume point. */
-static int slot_exists(int s)
+static int q_can_load(void *u)
 {
-    char p[4200];
-    slot_path(p, sizeof p, s, "state");
-    return !access(p, F_OK);
+    return states_on && !recording && !slot_kind((int)(intptr_t)u, NULL);
 }
-
-static int q_can_load(void *u) { return states_on && !recording && slot_exists((int)(intptr_t)u); }
 
 static const char *q_slot_text(void *u, char *buf, size_t n)
 {
@@ -1357,10 +1410,15 @@ static const char *q_slot_text(void *u, char *buf, size_t n)
         snprintf(buf, n, "Off (--no-save)");
     else if (want_save == (int)(intptr_t)u)   /* not possible at this frame: soon after */
         snprintf(buf, n, "Saved as the game goes on");
-    else if (stat(p, &st))
-        snprintf(buf, n, "Empty");
-    else
-        strftime(buf, n, "%b %d, %H:%M", localtime(&st.st_mtime));
+    else {
+        savestate_kind k = slot_kind((int)(intptr_t)u, NULL);
+        if (k || stat(p, &st)) {
+            snprintf(buf, n, "%s", kind_text(k ? k : SAVESTATE_MISSING));
+            buf[0] = (char)toupper((unsigned char)buf[0]);
+        } else {
+            strftime(buf, n, "%b %d, %H:%M", localtime(&st.st_mtime));
+        }
+    }
     return buf;
 }
 
@@ -1372,7 +1430,8 @@ static const uint8_t *q_thumb(void *u, int *w, int *h, unsigned *gen)
     char p[4200];
     struct stat st;
     slot_path(p, sizeof p, s, "png");
-    if (!states_on || stat(p, &st) || !slot_exists(s))
+    if (!states_on || stat(p, &st) ||
+        slot_kind(s, NULL) == SAVESTATE_MISSING)
         return NULL;
     if (!cache[s].bgrx || cache[s].mtime != st.st_mtime || cache[s].size != st.st_size) {
         int iw, ih;

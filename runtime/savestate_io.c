@@ -87,8 +87,10 @@ void ss_end(ss_io *s)
     if (s->err)
         return;
     if (s->loading) {
-        if (s->pos != s->mark)
+        if (s->pos != s->mark) {
             fail(s, "a section's size differs: the state is from a different build");
+            s->other_build = 1;
+        }
         return;
     }
     put32(s->buf + s->mark, (uint32_t)(s->len - s->mark - 4));

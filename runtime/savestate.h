@@ -62,9 +62,22 @@ int savestate_ready(const char **why);
 
 /* The state as a malloc'd blob (*len bytes), or NULL with *why. */
 uint8_t *savestate_save(size_t *len, const char **why);
-/* Restore a blob. 0, or -1 with *why (the machine is unchanged unless the
-   blob was damaged past its header; then it is reset by the caller's
-   choice: reload another state or restart). */
+/* What a blob or file is, found without loading it: one savestate_load takes
+   (SAVESTATE_OK), or why it doesn't. */
+typedef enum {
+    SAVESTATE_OK,
+    SAVESTATE_MISSING,      /* files: there is none */
+    SAVESTATE_UNREADABLE,   /* files: the system can't read it */
+    SAVESTATE_DAMAGED,      /* not a state, cut short, or parts of it overwritten */
+    SAVESTATE_OTHER_BUILD,  /* another format or engine version's */
+    SAVESTATE_OTHER_ROM,
+} savestate_kind;
+/* *why (may be NULL): the reason in words, valid until the next call. The
+   header and every section's place and length are looked at; wrong bytes
+   inside a section aren't seen (a state has no checksum). */
+savestate_kind savestate_check(const uint8_t *blob, size_t len, const char **why);
+savestate_kind savestate_check_file(const char *path, const char **why);
+/* Restore a blob. 0, or -1 with *why and the machine as it was. */
 int savestate_load(const uint8_t *blob, size_t len, const char **why);
 
 /* States loaded so far: another picture than the last seen, or not. */
@@ -92,6 +105,7 @@ typedef struct ss_io {
     size_t mark;            /* the open section's length field */
     const char *err;        /* first error; nothing more is read once set */
     uint32_t version;       /* the format being written or read */
+    int other_build;        /* err is for a section of another size, not for damage */
 } ss_io;
 
 void ss_bytes(ss_io *s, void *p, size_t n);
