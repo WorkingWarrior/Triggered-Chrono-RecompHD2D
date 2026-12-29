@@ -1931,7 +1931,7 @@ static int s3d_rebuild_map(const ct_scene *sc, const s3d_params *p)
 {
     uint32_t eh = s3d_empty_hash(sc);
     if (g.s3.have_map && sc->map_generation == g.s3.map_gen && eh == g.s3.empty_hash &&
-        sc->mode == g.s3.map_mode && g.model_built == g.model_gen)
+        sc->mode == g.s3.map_mode && g.model_built == g.model_gen && !s3d_rooms_changed(sc))
         return 0;
     /* port: asset packs' models: their cell hook first, then (s3d_update,
        once the map's heights are known) their triangles */
@@ -2168,6 +2168,25 @@ typedef struct {
     float dist, zoom, fovy;
 } s3d_cam;
 
+/* The map's bounds for the camera. They jump with another map or a leap of the
+   console's view, and ease when a room comes into view or leaves it. */
+static void s3d_camera_bounds(const ct_scene *sc, float b[4])
+{
+    static float now[4];
+    static uint32_t gen;
+    static int cx, cy, have;
+    int to[4];
+    s3d_map_bounds(&to[0], &to[1], &to[2], &to[3]);
+    int jump = !have || gen != sc->map_generation || abs(sc->camera_x - cx) > 32 ||
+               abs(sc->camera_y - cy) > 32 || now[2] <= now[0] || to[2] <= to[0];
+    for (int k = 0; k < 4; k++) {
+        float d = (float)to[k] - now[k];
+        now[k] = jump || fabsf(d) < 0.5f ? (float)to[k] : now[k] + d * 0.12f;
+        b[k] = now[k];
+    }
+    have = 1, gen = sc->map_generation, cx = sc->camera_x, cy = sc->camera_y;
+}
+
 /* The scene's map must be built: its bounds stop the camera. */
 static void s3d_camera(const ct_scene *sc, float aspect, s3d_cam *c)
 {
@@ -2180,6 +2199,17 @@ static void s3d_camera(const ct_scene *sc, float aspect, s3d_cam *c)
     float tilt_deg = (world ? g.s3.wtilt : g.s3.tilt) + g.s3.dtilt;   /* port: + the gyro's offset */
     tilt_deg = tilt_deg < 0 ? 0 : tilt_deg > 80 ? 80 : tilt_deg;
     float tilt = tilt_deg * 3.14159265f / 180.0f, fovy = g.s3.fov * 3.14159265f / 180.0f;
+    float b[4] = {0};
+    if (!world) {
+        /* A map (or room) smaller than the view: nearer, to fill more of the
+           picture, up to the console's own scale at the usual zoom (0.75). */
+        s3d_camera_bounds(sc, b);
+        float w = b[2] - b[0] + 48.0f,
+              h = (b[3] - b[1]) * cosf(tilt) + 48.0f * sinf(tilt) + 32.0f;
+        float fit = fminf(256.0f / w, 256.0f / aspect / h) / zoom;
+        if (b[2] > b[0] && fit > 1.0f)
+            zoom *= fminf(fit, 4.0f / 3.0f);
+    }
     float dist = 128.0f / zoom / (tanf(fovy * 0.5f) * aspect);
     float *at = c->at;
     at[0] = (float)sc->camera_x + 128.0f, at[1] = 0.0f, at[2] = (float)sc->camera_y + 120.0f;
@@ -2193,8 +2223,7 @@ static void s3d_camera(const ct_scene *sc, float aspect, s3d_cam *c)
        take a margin the walls along an edge cover; a map smaller than the
        view is centered. */
     if (!world) {
-        int x0, z0, x1, z1;
-        s3d_map_bounds(&x0, &z0, &x1, &z1);
+        const float x0 = b[0], z0 = b[1], x1 = b[2], z1 = b[3];
         const float margin = 24.0f;
         float below = tilt - fovy * 0.5f, above = tilt + fovy * 0.5f;   /* from straight down */
         if (above > 1.45f)
@@ -2204,11 +2233,11 @@ static void s3d_camera(const ct_scene *sc, float aspect, s3d_cam *c)
         float far_len = dist * cosf(tilt) / cosf(above);   /* eye to the far edge's floor */
         float half_w = far_len * tanf(fovy * 0.5f) * aspect;
         if (z1 > z0) {
-            float lo = (float)z0 - margin - far_z, hi = (float)z1 - near_z;
+            float lo = z0 - margin - far_z, hi = z1 - near_z;
             at[2] = lo > hi ? 0.5f * (lo + hi) : at[2] < lo ? lo : at[2] > hi ? hi : at[2];
         }
         if (x1 > x0) {
-            float lo = (float)x0 - margin + half_w, hi = (float)x1 + margin - half_w;
+            float lo = x0 - margin + half_w, hi = x1 + margin - half_w;
             at[0] = lo > hi ? 0.5f * (lo + hi) : at[0] < lo ? lo : at[0] > hi ? hi : at[0];
         }
     }
@@ -2291,12 +2320,17 @@ static const uint8_t *s3d_box_mask(const ct_scene *sc, const uint8_t *bgrx,
 {
     static uint8_t mask[SCHED_WIDTH * SCHED_HEIGHT];
     static int was_set;
+    /* A box opening or closing has no text in it. It is told from what the
+       console always shows there and the scene doesn't (the void below a map)
+       by having come while the view stood still: how many frames ago, per
+       tile; 0: always there. Two, as an animated tile or color can be a frame
+       apart. */
+    static struct { uint8_t mk[29][33], age[29][33]; int ok, cx, cy; uint32_t gen; } was;
     memset(mask, 0, sizeof mask);
     int any = 0;
     uint8_t mk[29][33];   /* marked tiles, from the camera's top-left one */
     memset(mk, 0, sizeof mk);
     const ct_scene_layer *L = &sc->layer[0];
-    /* (No UI text on screen: no box to find, so skip the per-pixel scan.) */
     if (ui_z >= 0 && sc->mode == CT_SCENE_FIELD && L->present && L->tiles && sc->vram &&
         sc->cgram && sc->brightness >= 4) {
         uint8_t lev[32];
@@ -2347,6 +2381,27 @@ static const uint8_t *s3d_box_mask(const ct_scene *sc, const uint8_t *bgrx,
            the void below a map, which the console fills and the scene
            doesn't). HD text counts as the UI's: its console pixels are out
            of the layers. */
+        int still = was.ok && was.cx == cx && was.cy == cy && was.gen == sc->map_generation;
+        if (!still)
+            memset(was.age, 0, sizeof was.age);
+        int come[29] = {0}, ncome = 0;   /* rows with 16 or more new tiles side by side */
+        for (int r = 0; r < 29; r++) {
+            int run = 0;
+            for (int c = 0; c < 33; c++) {
+                uint8_t *age = &was.age[r][c];
+                if (!mk[r][c])
+                    *age = 0;
+                else if (*age ? *age < 255 : still && !was.mk[r][c])
+                    ++*age;
+                run = *age >= 2 ? run + 1 : 0;
+                come[r] |= run >= 16;
+            }
+            ncome += come[r];
+        }
+        memcpy(was.mk, mk, sizeof mk);
+        was.ok = 1, was.cx = cx, was.cy = cy, was.gen = sc->map_generation;
+        if (ncome > 12)   /* more than a box: a flash, a fade of the colors */
+            memset(come, 0, sizeof come);
         int text_row[29] = {0};
         for (int y = 0; text_ov.rgba && y < SCHED_HEIGHT; y++)
             if ((float)y >= text_ov.y && (float)y < text_ov.y + text_ov.ch)
@@ -2363,22 +2418,25 @@ static const uint8_t *s3d_box_mask(const ct_scene *sc, const uint8_t *bgrx,
             int near = 0;
             for (int t = r - 10; t <= r + 10 && !near; t++)
                 near = t >= 0 && t < 29 && text_row[t];
-            for (int c0 = 0; near && c0 < 33;) {
+            for (int c0 = 0; (near || come[r]) && c0 < 33;) {
                 int c1 = c0;
-                while (c1 < 33 && mk[r][c1])
+                while (c1 < 33 && mk[r][c1] && (near || was.age[r][c1] >= 2))
                     c1++;
                 for (int c = c0; c1 - c0 >= 16 && c < c1; c++) {
                     any = 1;
                     for (int v = 0; v < 8; v++)
                         for (int u = 0; u < 8; u++) {
                             int x = ((cx >> 3) + c) * 8 - cx + u, y = ((cy >> 3) + r) * 8 - cy + v;
-                            if (x >= 0 && x < SCHED_WIDTH && y >= 0 && y < SCHED_HEIGHT)
+                            if (x >= 0 && x < SCHED_WIDTH && y >= 0 && y < SCHED_HEIGHT &&
+                                (near || (layers[y * SCHED_WIDTH + x] & 7) == 0))
                                 mask[y * SCHED_WIDTH + x] = 1;
                         }
                 }
                 c0 = c1 > c0 ? c1 : c0 + 1;
             }
         }
+    } else {
+        was.ok = 0;
     }
     *changed = any || was_set;
     was_set = any;

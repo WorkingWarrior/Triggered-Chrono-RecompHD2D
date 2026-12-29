@@ -29,6 +29,7 @@
 #include "scene3d.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -153,7 +154,7 @@ static int ctx_ok;
 static int16_t box_h[MAXC + HMAX_CAP][MAXC];
 static int8_t box_b[MAXC + HMAX_CAP][MAXC];
 
-/* Cells with pixels, from the last build: [x0, x1) x [z0, z1), px. */
+/* s3d_map_bounds, from the last build: [x0, x1) x [z0, z1), px. */
 static int bounds[4];
 
 void s3d_map_bounds(int *x0, int *z0, int *x1, int *z1)
@@ -244,30 +245,260 @@ static void raised_place(const build_ctx *c, place *p, int x, int y)
                      {1, 0, 0}, {0, 0, 1}, S3D_N_UP, S3D_RAISED};
 }
 
+/* ---- rooms ----
+   The parts of the map that hang together, void between them. Only parts
+   with cells to walk on are rooms; anything else (a tree in a flat sea) is
+   always drawn. */
+enum { ROOMS = MAXC * MAXC / 2 };
+static uint8_t hidden_cell[MAXC][MAXC];   /* another room's, drawn as nothing */
+static struct {
+    int n;                         /* parts, labeled from 1; 0: the map isn't split */
+    uint16_t label[MAXC][MAXC];    /* 0: void */
+    uint8_t is_room[ROOMS + 1];
+    uint8_t shown[ROOMS + 1];      /* the rooms drawn now */
+    /* The map with the other rooms' cells made void. */
+    ct_scene s;
+    uint16_t tiles[2][CT_SCENE_STRIDE * CT_SCENE_STRIDE];
+    ct_scene_cell cells[MAXC * MAXC];
+} rooms;
+
+static int cell_solid(const ct_scene *s, int x, int y)
+{
+    int cls = s->cells[y * MAXC + x].cls;
+    return cls == CT_CELL_SOLID || cls == CT_CELL_WALLISH;
+}
+
+static int cell_empty(const ct_scene *s, int x, int y)
+{
+    for (int l = 0; l < 2; l++) {
+        const ct_scene_layer *L = layer_of(s, l);
+        for (int q = 0; L && q < 4; q++)
+            if (!tile_empty(s, L, entry_at(L, x, y, q)))
+                return 0;
+    }
+    return 1;
+}
+
+/* Every tile of the cell is one color, or empty. */
+static int cell_flat(const ct_scene *s, int x, int y)
+{
+    for (int l = 0; l < 2; l++) {
+        const ct_scene_layer *L = layer_of(s, l);
+        for (int q = 0; L && q < 4; q++) {
+            uint32_t a = tile_addr(L, entry_at(L, x, y, q));
+            for (int k = 0; k < (L->bpp == 2 ? 8 : 16); k++) {
+                uint16_t w = s->vram[(a + (uint32_t)k) & S3D_ADDR_MASK];
+                if (w != s->vram[(a + (uint32_t)(k & 8)) & S3D_ADDR_MASK] ||
+                    ((w & 0xFF) != 0 && (w & 0xFF) != 0xFF) || ((w >> 8) != 0 && (w >> 8) != 0xFF))
+                    return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+/* What a cell shows and whether it blocks. */
+static uint64_t cell_key(const ct_scene *s, int x, int y)
+{
+    uint64_t h = 0xCBF29CE484222325ull ^ (uint64_t)cell_solid(s, x, y);
+    for (int l = 0; l < 2; l++) {
+        const ct_scene_layer *L = layer_of(s, l);
+        for (int q = 0; q < 4; q++)
+            h = (h ^ (L ? entry_at(L, x, y, q) : 0u)) * 0x100000001B3ull;
+    }
+    return h;
+}
+
+/* Which cells are void: the empty ones, and the filling around rooms: blocked
+   cells of one color, or the map's commonest cell where that is a third of
+   the map and blocked or of one color. Returns the commonest filling cell
+   (y * MAXC + x), or -1 for empty. */
+static int find_void(const ct_scene *s, uint8_t vd[MAXC][MAXC])
+{
+    enum { SLOTS = 8192 };
+    static struct { uint64_t key; uint16_t n, at; } slot[SLOTS];
+    memset(slot, 0, sizeof slot);
+    int empty = 0, fill = -1, fill_n = 0;
+    for (int y = 0; y < s->map_h; y++)
+        for (int x = 0; x < s->map_w; x++) {
+            vd[y][x] = (uint8_t)cell_empty(s, x, y);
+            empty += vd[y][x];
+            if (vd[y][x])
+                continue;
+            uint64_t key = cell_key(s, x, y);
+            unsigned k = (unsigned)(key ^ key >> 32) % SLOTS;
+            while (slot[k].n && slot[k].key != key)
+                k = (k + 1) % SLOTS;
+            if (!slot[k].n++) {
+                slot[k].key = key;
+                slot[k].at = (uint16_t)(y * MAXC + x);
+            }
+        }
+    uint64_t common = 0;
+    int common_n = 0;
+    for (int k = 0; k < SLOTS; k++) {
+        if (!slot[k].n)
+            continue;
+        int x = slot[k].at % MAXC, y = slot[k].at / MAXC;
+        int flat = cell_flat(s, x, y), solid = cell_solid(s, x, y);
+        int wide = slot[k].n * 3 >= s->map_w * s->map_h;
+        if (!(solid && flat) && !(wide && (solid || flat))) {
+            slot[k].n = 0;
+            continue;
+        }
+        if (wide)
+            common = slot[k].key, common_n = slot[k].n;
+        if (slot[k].n > fill_n)
+            fill_n = slot[k].n, fill = slot[k].at;
+    }
+    for (int y = 0; y < s->map_h; y++)
+        for (int x = 0; x < s->map_w; x++)
+            if (!vd[y][x])
+                vd[y][x] = (uint8_t)((cell_solid(s, x, y) && cell_flat(s, x, y)) ||
+                                     (common_n && cell_key(s, x, y) == common));
+    return fill_n > empty ? fill : -1;
+}
+
+static void label_parts(const ct_scene *s, uint8_t vd[MAXC][MAXC])
+{
+    static uint16_t queue[MAXC * MAXC];
+    rooms.n = 0;
+    memset(rooms.label, 0, sizeof rooms.label);
+    memset(rooms.is_room, 0, sizeof rooms.is_room);
+    for (int k = 0; k < s->map_w * s->map_h && rooms.n < ROOMS; k++) {
+        int x0 = k % s->map_w, y0 = k / s->map_w, head = 0, tail = 0;
+        if (vd[y0][x0] || rooms.label[y0][x0])
+            continue;
+        uint16_t id = (uint16_t)++rooms.n;
+        rooms.label[y0][x0] = id;
+        queue[tail++] = (uint16_t)(y0 * MAXC + x0);
+        while (head < tail) {
+            int x = queue[head] % MAXC, y = queue[head++] / MAXC;
+            rooms.is_room[id] |= (uint8_t)!cell_solid(s, x, y);
+            for (int ny = y - 1; ny <= y + 1; ny++)
+                for (int nx = x - 1; nx <= x + 1; nx++) {
+                    if (nx < 0 || ny < 0 || nx >= s->map_w || ny >= s->map_h || vd[ny][nx] ||
+                        rooms.label[ny][nx])
+                        continue;
+                    rooms.label[ny][nx] = id;
+                    queue[tail++] = (uint16_t)(ny * MAXC + nx);
+                }
+        }
+    }
+}
+
+/* The rooms with a cell in the console's view; returns how many. */
+static int rooms_in_view(const ct_scene *s, uint8_t seen[ROOMS + 1])
+{
+    int n = 0;
+    memset(seen, 0, ROOMS + 1);
+    for (int y = s->camera_y >> 4; y <= (s->camera_y + 223) >> 4; y++)
+        for (int x = s->camera_x >> 4; x <= (s->camera_x + 255) >> 4; x++) {
+            int id = x < 0 || y < 0 || x >= s->map_w || y >= s->map_h ? 0 : rooms.label[y][x];
+            if (rooms.is_room[id] && !seen[id])
+                seen[id] = 1, n++;
+        }
+    return n;
+}
+
+int s3d_rooms_changed(const ct_scene *s)
+{
+    uint8_t seen[ROOMS + 1];
+    return s->mode == CT_SCENE_FIELD && rooms.n && rooms_in_view(s, seen) &&
+           memcmp(seen, rooms.shown, sizeof seen);
+}
+
+/* Sets bounds, and returns the scene to build: s, or it without the rooms
+   the console's view shows nothing of. */
+static const ct_scene *pick_rooms(const ct_scene *s)
+{
+    static uint8_t vd[MAXC][MAXC];
+    int fill = find_void(s, vd), hidden = 0, split = 0;
+    if (s->player < s->n_objects) {   /* the player stands in the void: no void after all */
+        int x = s->object[s->player].x >> 4, y = s->object[s->player].y >> 4;
+        if (x >= 0 && y >= 0 && x < s->map_w && y < s->map_h && vd[y][x] && !cell_empty(s, x, y))
+            split = -1;
+    }
+    rooms.n = 0;
+    if (split == 0) {
+        label_parts(s, vd);
+        int nrooms = 0, seen = rooms_in_view(s, rooms.shown);
+        for (int k = 1; k <= rooms.n; k++)
+            nrooms += rooms.is_room[k];
+        hidden = seen && seen < nrooms;
+        split = nrooms > 0;
+        if (nrooms < 2)
+            rooms.n = 0;   /* nothing to change with the view */
+    }
+    for (int whole = split <= 0; whole < 2; whole++) {
+        bounds[0] = bounds[1] = 1 << 20;
+        bounds[2] = bounds[3] = 0;
+        for (int y = 0; y < s->map_h; y++)
+            for (int x = 0; x < s->map_w; x++) {
+                if (whole ? cell_empty(s, x, y)
+                          : vd[y][x] || (hidden && !rooms.shown[rooms.label[y][x]]))
+                    continue;
+                bounds[0] = x * 16 < bounds[0] ? x * 16 : bounds[0];
+                bounds[1] = y * 16 < bounds[1] ? y * 16 : bounds[1];
+                bounds[2] = x * 16 + 16 > bounds[2] ? x * 16 + 16 : bounds[2];
+                bounds[3] = y * 16 + 16 > bounds[3] ? y * 16 + 16 : bounds[3];
+            }
+        if (bounds[2])
+            break;
+    }
+    const char *say = getenv("CT_HD2D_ROOMS");
+    if (say && *say && *say != '0') {
+        int nv = 0, shown = 0, of = 0;
+        for (int k = 0; k < s->map_w * s->map_h; k++)
+            nv += vd[k / s->map_w][k % s->map_w];
+        for (int k = 1; k <= rooms.n; k++)
+            of += rooms.is_room[k], shown += rooms.shown[k];
+        fprintf(stderr,
+                "scene3d: map 0x%03x, view %d,%d: %d void cells of %d (filling: %s), %s, "
+                "%d rooms shown of %d; bounds %d,%d-%d,%d\n",
+                (unsigned)s->map_id, (int)s->camera_x, (int)s->camera_y, nv, s->map_w * s->map_h,
+                fill < 0 ? "empty" : "blank cells", split < 0 ? "the player stands in it"
+                : hidden ? "split" : "whole",
+                shown, of, bounds[0], bounds[1], bounds[2], bounds[3]);
+    }
+    if (!hidden)
+        return s;
+    /* The other rooms' cells: the filling, or nothing. */
+    rooms.s = *s;
+    memcpy(rooms.cells, s->cells, sizeof rooms.cells);
+    rooms.s.cells = rooms.cells;
+    for (int l = 0; l < 2; l++)
+        if (layer_of(s, l)) {
+            memcpy(rooms.tiles[l], s->layer[l].tiles, sizeof rooms.tiles[l]);
+            rooms.s.layer[l].tiles = rooms.tiles[l];
+        }
+    for (int y = 0; y < s->map_h; y++)
+        for (int x = 0; x < s->map_w; x++) {
+            int id = rooms.label[y][x];
+            if (!rooms.is_room[id] || rooms.shown[id])
+                continue;
+            rooms.cells[y * MAXC + x] =
+                fill >= 0 ? s->cells[fill] : (ct_scene_cell){.cls = CT_CELL_UNKNOWN};
+            for (int l = 0; l < 2; l++)
+                for (int q = 0; layer_of(s, l) && q < 4; q++)
+                    rooms.tiles[l][(2 * y + (q >> 1)) * CT_SCENE_STRIDE + 2 * x + (q & 1)] =
+                        fill >= 0 ? entry_at(&s->layer[l], fill % MAXC, fill / MAXC, q) : 0;
+            hidden_cell[y][x] = fill < 0;
+        }
+    return &rooms.s;
+}
+
 static void find_runs(build_ctx *c)
 {
     const ct_scene *s = c->s;
-    bounds[0] = bounds[1] = 1 << 20;
-    bounds[2] = bounds[3] = 0;
     memset(c->run_a, -1, sizeof c->run_a);
     memset(c->run_b, -1, sizeof c->run_b);
     memset(c->run_h, -1, sizeof c->run_h);
     for (int y = 0; y < s->map_h; y++)
         for (int x = 0; x < s->map_w; x++) {
             const ct_scene_cell *cl = &s->cells[y * CT_SCENE_MAX_CELLS + x];
-            int empty = 1;
-            for (int li = 0; li < 2 && empty; li++) {
-                const ct_scene_layer *L = layer_of(s, draw_layers[li]);
-                for (int q = 0; L && q < 4 && empty; q++)
-                    empty = tile_empty(s, L, entry_at(L, x, y, q));
-            }
+            int empty = hidden_cell[y][x] || cell_empty(s, x, y);
             c->empty[y][x] = (uint8_t)empty;
-            if (!empty) {
-                bounds[0] = x * 16 < bounds[0] ? x * 16 : bounds[0];
-                bounds[1] = y * 16 < bounds[1] ? y * 16 : bounds[1];
-                bounds[2] = x * 16 + 16 > bounds[2] ? x * 16 + 16 : bounds[2];
-                bounds[3] = y * 16 + 16 > bounds[3] ? y * 16 + 16 : bounds[3];
-            }
             c->solid[y][x] = cl->cls == CT_CELL_SOLID || cl->cls == CT_CELL_WALLISH;
             c->raised[y][x] = !empty && (c->solid[y][x] || (cl->flags & CT_CELL_OVERHEAD));
         }
@@ -419,6 +650,8 @@ int s3d_build_map(const ct_scene *s, const s3d_params *p, s3d_mesh *m)
         s->map_h > MAXC)
         return 0;
     int hmax = p->hmax < 1 ? 1 : p->hmax > HMAX_CAP ? HMAX_CAP : p->hmax;
+    memset(hidden_cell, 0, sizeof hidden_cell);
+    c->s = s = pick_rooms(s);
     find_runs(c);
     mark_runs(c, hmax);
 
@@ -429,7 +662,9 @@ int s3d_build_map(const ct_scene *s, const s3d_params *p, s3d_mesh *m)
     c->m = &tmp;
     for (int y = 0; y < s->map_h; y++)
         for (int x = 0; x < s->map_w; x++)
-            if (!cell_hook || !cell_hook(cell_hook_user, s, x, y, &tmp))
+            if (hidden_cell[y][x])
+                continue;
+            else if (!cell_hook || !cell_hook(cell_hook_user, s, x, y, &tmp))
                 emit_cell(c, x, y);
             else
                 c->hooked[y][x] = 1;

@@ -103,9 +103,16 @@ typedef struct {
 typedef int (*s3d_sprite_hook)(void *user, const ct_scene *s, int obj, s3d_sprite_image *out);
 void s3d_set_sprite_hook(s3d_sprite_hook fn, void *user);
 
-/* The part of the map with pixels (map px), from the last s3d_build_map:
-   the renderer keeps its camera from showing much beyond it. */
+/* The part of the map with something on it (map px), from the last
+   s3d_build_map: the renderer keeps its camera from showing much beyond it.
+   Not the filling around rooms, nor rooms that aren't drawn. */
 void s3d_map_bounds(int *x0, int *z0, int *x1, int *z1);
+
+/* A map can hold several rooms, apart from each other in a void (empty
+   cells, or a filling of blank blocked ones). s3d_build_map draws those the
+   console's view (camera_x, camera_y) shows a part of; the others' cells
+   become void. Nonzero when that view shows others now: build again. */
+int s3d_rooms_changed(const ct_scene *s);
 
 /* For tests and the renderer: the inferred height (px) of the top of the
    raised geometry over cell (x, z) of the world grid (16 px cells), from

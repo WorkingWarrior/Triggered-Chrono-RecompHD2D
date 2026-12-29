@@ -5,7 +5,8 @@
  * scene: a floor of one tile with one column of blocked cells, which must
  * stand up as a wall of hmax cells with the rest of the run on top, side
  * walls where the box ends, and the ground behind it filled; and sprites
- * standing at their object's foot point. And a small world map
+ * standing at their object's foot point. Rooms: only the one in the
+ * console's view is drawn. And a small world map
  * (scene3d_world.c): water flat and lowest, a red block raised as a
  * mountain, a green one as a forest canopy, the shore band, wrapping, and
  * the party's billboard on the target's pixel grid. */
@@ -104,6 +105,90 @@ static void test_map(void)
     /* The back layer is opaque (color 0: the backdrop) except where it
        rises as a cut-out: posts, trunks and canopies show what is behind. */
     CHECK(opaque == quads - 4 * 4, "opaque %d of %d", opaque, quads);
+    s3d_mesh_free(&m);
+}
+
+/* Any quad over cells x0..x1 (exclusive) but the filling's (tile 2)? */
+static int drawn(const s3d_mesh *m, int x0, int x1)
+{
+    int n = 0;
+    for (int k = 0; k < m->nv; k += 4)
+        n += m->v[k].x >= x0 * 16 && m->v[k].x < x1 * 16 &&
+             (m->v[k].tile & S3D_ADDR_MASK) == 0x1010;
+    return n;
+}
+
+/* Two rooms on one map, a 6 x 5 one at (2, 2) and another at (40, 30), in a
+   void of empty cells or (fill) of blank blocked ones; joined: a path between. */
+static void rooms_scene(ct_scene *s, int fill, int joined)
+{
+    make_scene(s);
+    s->map_w = s->map_h = 64;
+    s->player = 0xFF;
+    memset(tiles[1], 0, sizeof tiles[1]);
+    for (int k = 0; k < 16; k++)
+        vram[0x1000 + 32 + k] = k < 8 ? 0x00FF : 0;
+    for (int y = 0; y < 64; y++)
+        for (int x = 0; x < 64; x++) {
+            int a = x >= 2 && x < 8 && y >= 2 && y < 7, b = x >= 40 && x < 50 && y >= 30 && y < 36;
+            int path = joined && ((y == 4 && x >= 8 && x <= 45) || (x == 45 && y >= 4 && y < 30));
+            int in = a || b || path;
+            cells[y * CT_SCENE_MAX_CELLS + x] = (ct_scene_cell){
+                .cls = in && !(a && y == 2) ? CT_CELL_FLOOR : CT_CELL_SOLID};
+            for (int q = 0; q < 4; q++)
+                tiles[1][(2 * y + (q >> 1)) * CT_SCENE_STRIDE + 2 * x + (q & 1)] =
+                    in ? 1 : fill ? 2 : 0;
+        }
+}
+
+static void test_rooms(void)
+{
+    static ct_scene s;
+    s3d_mesh m = {0};
+    s3d_params p = {3, 1.0f};
+    int b[4];
+    for (int fill = 0; fill < 2; fill++) {
+        rooms_scene(&s, fill, 0);
+        s3d_build_map(&s, &p, &m);
+        s3d_map_bounds(&b[0], &b[1], &b[2], &b[3]);
+        CHECK(b[0] == 32 && b[1] == 32 && b[2] == 128 && b[3] == 112, "room 1 (%d): %d %d %d %d",
+              fill, b[0], b[1], b[2], b[3]);
+        CHECK(drawn(&m, 0, 20) && !drawn(&m, 20, 64), "only room 1 (%d)", fill);
+        int quads = m.ni / 6;
+        s.camera_x = 8;
+        CHECK(!s3d_rooms_changed(&s), "the same room in view");
+        s.camera_x = 300;
+        CHECK(!s3d_rooms_changed(&s), "nothing in view: the last room stays");
+        s.camera_x = 600, s.camera_y = 420;
+        CHECK(s3d_rooms_changed(&s), "the other room in view");
+        s3d_build_map(&s, &p, &m);
+        s3d_map_bounds(&b[0], &b[1], &b[2], &b[3]);
+        CHECK(b[0] == 640 && b[1] == 480 && b[2] == 800 && b[3] == 576, "room 2 (%d): %d %d %d %d",
+              fill, b[0], b[1], b[2], b[3]);
+        CHECK(!drawn(&m, 0, 20) && drawn(&m, 20, 64), "only room 2 (%d)", fill);
+        /* No hole in the filling where the other room is. */
+        CHECK(fill ? m.ni / 6 > 64 * 64 * 2 : quads < 400, "quads %d %d", quads, m.ni / 6);
+    }
+    /* Joined: one place, all of it drawn, as before there were rooms. */
+    rooms_scene(&s, 1, 1);
+    s3d_build_map(&s, &p, &m);
+    CHECK(drawn(&m, 0, 20) && drawn(&m, 40, 64) && !s3d_rooms_changed(&s), "joined rooms");
+    s.camera_x = 600, s.camera_y = 420;
+    CHECK(!s3d_rooms_changed(&s), "joined rooms, elsewhere");
+    /* The player walks on the filling: it is none. */
+    rooms_scene(&s, 1, 0);
+    s.n_objects = 1, s.player = 0;
+    s.object[0] = (ct_scene_object){.x = 200, .y = 200};
+    s3d_build_map(&s, &p, &m);
+    s3d_map_bounds(&b[0], &b[1], &b[2], &b[3]);
+    CHECK(drawn(&m, 40, 64) && b[2] == 1024 && !s3d_rooms_changed(&s), "the player in the filling");
+    /* A part with nothing to walk on is no room: always drawn. */
+    rooms_scene(&s, 0, 0);
+    for (int y = 30; y < 36; y++)
+        for (int x = 40; x < 50; x++)
+            cells[y * CT_SCENE_MAX_CELLS + x].cls = CT_CELL_SOLID;
+    s3d_build_map(&s, &p, &m);
+    CHECK(drawn(&m, 40, 64), "scenery stays");
     s3d_mesh_free(&m);
 }
 
@@ -262,6 +347,7 @@ static void test_world(void)
 int main(void)
 {
     test_map();
+    test_rooms();
     test_sprites();
     test_world();
     if (fails)

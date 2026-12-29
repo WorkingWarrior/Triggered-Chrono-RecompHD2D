@@ -326,7 +326,9 @@ Where these are wrong:
   scene, which is the map as the game keeps it. Each frame, per 8x8 tile of BG1 on the
   screen, the console's BG1 pixels are compared with the scene's tile decoded from VRAM
   and CGRAM (`s3d_box_mask` in `hd2d.c`); a run of at least 16 differing tiles across a
-  row is a box, and the console's pixels there are laid flat with the UI. Scattered
+  row, near UI text, is a box, and the console's pixels there are laid flat with the UI.
+  Without text (a box opening or closing) so is a row that came to differ while the view
+  stood still, two frames later, unless more than 12 rows did. Scattered
   differences (tiles the game changed, color math) are left alone, and so is a frame
   where most tiles differ.
 - Sprites are flat cut-outs; one that the original split between priorities (half
@@ -334,7 +336,17 @@ Where these are wrong:
 - The camera sees further and wider at the top of the picture than the console's, so
   it stops sooner at the map's edges, keeping the floor at the picture's edges on the
   map; it then doesn't follow the player all the way to an edge. A map smaller than the
-  view is centered, on a dark ground.
+  view is centered, on a dark ground, and seen from nearer (up to 4/3 of the set zoom, the
+  console's own scale at 0.75), as long as all of it fits.
+- A map often holds several rooms (a house's floors), apart in a void. Only those the
+  console's view shows a part of are drawn, and only they bound the camera
+  (`pick_rooms` in `scene3d.c`). The void is the empty cells and the filling: blocked
+  cells of one color, or the map's commonest cell where a third of the map is that and it
+  is blocked or of one color. A room is a part of what is left that hangs together (also
+  by corners) and has cells to walk on; the rest, and a map where the player stands on
+  the filling, is drawn whole. Two rooms with a common wall count as one, and an outdoor
+  island apart from the others comes only with the console's view of it.
+  `CT_HD2D_ROOMS=1` prints what was found at each build of a map.
 
 The camera can be changed with `CT_HD2D_3D`, a comma-separated list:
 `tilt=40` (degrees from straight down), `fov=30` (vertical field of view), `zoom=0.75`
