@@ -86,9 +86,22 @@ int main(void)
         camera("on the party, past 1024", &s, 1272, 788, 1);
         s = world(40, 60, -88, -52, b);
         camera("on the party, over the left and top edges", &s, 1448, 972, 1);
+        /* The scroll a step ahead of the party's position, its sprite in the middle. */
         s = world(440, 280, 315, 170, b);
-        CHECK(s.camera_x == 312 && s.camera_y == 168, "half a step ahead of the party: %d,%d",
-              (int)s.camera_x, (int)s.camera_y);
+        s.oam = oam;
+        oam[2 * 7] = 95 << 8 | 120;
+        CHECK(!ct_game_scene(&s), "half a step");
+        camera("half a step", &s, 315, 170, 1);
+        CHECK(s.object[0].x == 443 && s.object[0].y == 282, "drawn in the middle: %d,%d",
+              (int)s.object[0].x, (int)s.object[0].y);
+        /* The flyover's start, px by px away from the party (as in the game,
+           frames 2004-2016): no jump. */
+        for (int d = 0, last = 0; d < 12; d++) {
+            s = world(504, 448, 376, 336 - d, b);
+            CHECK(s.camera_x == 376 && (!d || s.camera_y == last - 1), "pan %d: %d,%d", d,
+                  (int)s.camera_x, (int)s.camera_y);
+            last = s.camera_y;
+        }
         s = world(440, 280, 392, 188, b);
         camera("panning, the party in view", &s, 392, 188, 1);
         s = world(440, 280, 900, 500, b);

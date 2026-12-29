@@ -134,14 +134,19 @@ const sched_vmem *sched_prov_mem(void);
 /* port: PPU state latched with the last frame (at VBlank), for
    renderers that treat scenes differently. */
 typedef struct {
-    uint8_t mode;              /* BG mode 0-7 */
+    uint8_t mode;              /* BG mode 0-7, at the last line */
     uint8_t bg3_priority;      /* BGMODE bit 3 */
     uint8_t main_enabled;      /* TM: bit 0-3 BG1-4, bit 4 OBJ */
     uint8_t sub_enabled;       /* TS */
     uint8_t brightness;        /* INIDISP 0-15 */
     uint8_t forced_blank;
     uint8_t math_enabled;      /* CGADSUB layer bits */
-    uint8_t add_subscreen, subtract_color, half_color;
+    uint8_t add_subscreen, subtract_color;
+    /* In one byte: save states hold this struct, and those made before mode7
+       have 0 or 1 here. */
+    uint8_t half_color : 1;
+    uint8_t mode7 : 1;         /* mode 7 at the last line, or on an eighth of the lines or more
+                                  (a picture whose panel below is in another mode) */
 } sched_ppu_state;
 const sched_ppu_state *sched_ppu_state_get(void);
 

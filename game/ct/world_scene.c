@@ -170,16 +170,10 @@ int ct_world_scene(ct_scene *out)
     out->map_id = map;
     out->map_generation = generation;
     int px = (int)u16at(w, PX_X), py = (int)u16at(w, PX_Y);
-    /* The party is in the middle of the view (W4), but not in the opening's
-       flyover, where the camera pans on its own. A few px apart is the same
-       frame's step seen half done. */
-    int cx = wrapped(px - 128, 16 * MW), cy = wrapped(py - 112, 16 * MH);
-    int bx = camera_shown(u16at(w, BG1_HOFS), u16at(w, CAM_TX), 512, 16 * MW);
-    int by = camera_shown(u16at(w, BG1_VOFS), u16at(w, CAM_TY), 256, 16 * MH);
-    if (apart(bx, cx, 16 * MW) > 4 || apart(by, cy, 16 * MH) > 4) {
-        cx = bx;
-        cy = by;
-    }
+    /* Always from the scroll: the party is in the middle of the view (W4), but
+       in the opening's flyover the camera pans on its own. */
+    int cx = camera_shown(u16at(w, BG1_HOFS), u16at(w, CAM_TX), 512, 16 * MW);
+    int cy = camera_shown(u16at(w, BG1_VOFS), u16at(w, CAM_TY), 256, 16 * MH);
     out->camera_x = cx;
     out->camera_y = cy;
     out->cells = cells;
@@ -229,6 +223,21 @@ int ct_world_scene(ct_scene *out)
     }
     int sx = wrapped(px - cx + 256, 16 * MW) - 256 - PARTY_OAM_DX;
     int sy = wrapped(py - cy + 256, 16 * MH) - 256 - PARTY_OAM_DY;
+    int found = 0;
+    for (int e = 0; e < 128 && !found; e++)
+        found = vis[e] && ex[e] == sx && ey[e] == sy;
+    /* A step seen half done: its position is a few px off the middle and its
+       sprite still there. It stands where it is drawn. */
+    if (!found && apart(px, cx + 128, 16 * MW) <= 8 && apart(py, cy + 112, 16 * MH) <= 8) {
+        sx = 128 - PARTY_OAM_DX;
+        sy = 112 - PARTY_OAM_DY;
+        for (int e = 0; e < 128 && !found; e++)
+            found = vis[e] && ex[e] == sx && ey[e] == sy;
+        if (found) {
+            ob->x = wrapped(cx + 128, 16 * MW);
+            ob->y = wrapped(cy + 112, 16 * MH);
+        }
+    }
     for (int e = 0; e < 128 && ob->n_pieces < CT_SCENE_MAX_PIECES; e++)
         /* The 16 x 16 piece, and any piece on top of it (a 32 px tall pose). */
         if (vis[e] && ex[e] == sx && (ey[e] == sy || ey[e] == sy - 16)) {

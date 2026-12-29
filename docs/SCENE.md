@@ -788,7 +788,7 @@ metatile index (which picture it is) for that.
   is the exact camera until the wrap (the PPU keeps 10 bits), so derive it from `$0283`,
   `$0285`.
 - In the opening's flyover the camera pans on its own, away from the party, so the module
-  takes it from the scroll when the two are more than 4 px apart: BG1's tilemap repeats
+  always takes it from the scroll: BG1's tilemap repeats
   every 512 x 256 px, so `$20`/`$26` give the place within that, and `$E3/$E7` which one.
 - BG2 scrolls with BG1. **BG3 (the clouds) scrolls alone** (`$24`, `$2A`; the dump had
   HOFS `$FFB4`, VOFS `$26`).

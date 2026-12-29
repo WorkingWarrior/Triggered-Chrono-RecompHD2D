@@ -86,13 +86,7 @@ def exits(w):
 
 def camera(w):
     """Top-left of the 256x224 view in world px (wraps at 1536 x 1024): where
-    BG1's scroll (it repeats every 512 x 256) and the camera in tiles put it,
-    or on the party when that is within 4 px of it."""
-    party = (u16(w, PX_X) - 128) % (MAP_W * 16), (u16(w, PX_Y) - 112) % (MAP_H * 16)
-
-    def apart(a, b, size):
-        return min((a - b) % size, (b - a) % size)
-
+    BG1's scroll (it repeats every 512 x 256) and the camera in tiles put it."""
     def axis(scroll, tiles, period, size):
         scroll -= (scroll & 0x8000) << 1
         tiles -= (tiles & 0x8000) << 1
@@ -100,11 +94,12 @@ def camera(w):
             if apart(c, tiles * 8 % size, size) <= 16:
                 return c
         return scroll % size
-    shown = (axis(u16(w, SHADOW + 2), u16(w, CAM_X), 512, MAP_W * 16),
-             axis(u16(w, SHADOW + 8), u16(w, CAM_Y), 256, MAP_H * 16))
-    if apart(shown[0], party[0], MAP_W * 16) <= 4 and apart(shown[1], party[1], MAP_H * 16) <= 4:
-        return party
-    return shown
+    return (axis(u16(w, SHADOW + 2), u16(w, CAM_X), 512, MAP_W * 16),
+            axis(u16(w, SHADOW + 8), u16(w, CAM_Y), 256, MAP_H * 16))
+
+
+def apart(a, b, size):
+    return min((a - b) % size, (b - a) % size)
 
 
 def png(path, W, H, img):
@@ -286,6 +281,10 @@ def scene_text(w, vram, oam):
     party = []
     sx = (px - cx + 256) % 1536 - 256 - SPR_OFS[0]
     sy = (py - cy + 256) % 1024 - 256 - SPR_OFS[1]
+    at = [(x, y) for x, y, v in ent if v]
+    if ((sx, sy) not in at and (120, 95) in at and apart(px, cx + 128, 1536) <= 8 and
+            apart(py, cy + 112, 1024) <= 8):   # a step half done: where it is drawn
+        sx, sy, px, py = 120, 95, cx + 128, cy + 112
     for e in range(128):
         x, y, _ = ent[e]
         if vis[e] and x == sx and y in (sy, sy - 16) and len(party) < 16:

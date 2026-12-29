@@ -2622,7 +2622,7 @@ static float scene_update(const settings *s, const uint8_t *bgrx, const uint8_t 
     g.focus_y += (focus_target - g.focus_y) * 0.08f;
     /* Menus and full-screen text: ease the scene effects off. */
     float scene_amt = ui_frac > 0.3f ? 0.0f : ui_frac > 0.15f ? (0.3f - ui_frac) / 0.15f : 1.0f;
-    if (st && st->mode == 7)
+    if (st && st->mode7)
         *ui_z = -1;
     /* Tilt-shift only where there is a scene to look down on: none on
        title cards and black-backed screens, full from 45% ground up. */
@@ -2633,7 +2633,7 @@ static float scene_update(const settings *s, const uint8_t *bgrx, const uint8_t 
     const ct_scene *sc = g.s3.scene;
     /* A full-screen UI has to be read, and mode 7's wide bright sky is nothing
        the grade and bloom are made for: the plain picture. */
-    if ((sc && sc->mode == CT_SCENE_UI) || (st && st->mode == 7)) {
+    if ((sc && sc->mode == CT_SCENE_UI) || (st && st->mode7)) {
         look2d->effects = 0;
         scene_amt = 0.0f;
     }
@@ -2649,7 +2649,7 @@ static float scene_update(const settings *s, const uint8_t *bgrx, const uint8_t 
 static int s3d_wanted(const settings *s, const ct_scene *sc, const sched_ppu_state *st)
 {
     return s->scene3d && sc && (sc->mode == CT_SCENE_FIELD || sc->mode == CT_SCENE_WORLD) &&
-           sc->vram && !(st && st->mode == 7) &&
+           sc->vram && !(st && st->mode7) &&
            /* the map's layers (BG1, BG2) on neither screen: the
               console shows something else over a loaded map (a
               black screen with text), so the 3D view would show a

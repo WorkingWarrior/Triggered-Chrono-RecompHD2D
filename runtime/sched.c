@@ -34,6 +34,8 @@ static uint8_t fb_behind_layers[SCHED_WIDTH * SCHED_HEIGHT];
 static uint8_t present_behind_layers[SCHED_WIDTH * SCHED_HEIGHT];
 static int present_behind_valid;
 static sched_ppu_state present_state;
+_Static_assert(sizeof present_state == 10, "save states hold it: its size must stay");
+static int mode7_lines;   /* port: this frame's so far; a save is taken when they are counted */
 /* port: provenance G-buffer (asset packs), when on */
 static int prov_on;
 static PpuProv fb_prov[SCHED_WIDTH * SCHED_HEIGHT];
@@ -602,6 +604,7 @@ static void start_line(void)
     Dma *dma = snes_hw_dma();
     if (line == 0) {
         in_vblank = 0;
+        mode7_lines = 0;
         rdnmi_set = rdnmi_cleared = 0;
         PpuBeginDrawing(ppu, fb, SCHED_WIDTH * 4, 0);
         PpuSetLayerBuffer(ppu, fb_layers, SCHED_WIDTH);   /* port */
@@ -633,7 +636,8 @@ static void start_line(void)
             .main_enabled = ppu->screenEnabled[0], .sub_enabled = ppu->screenEnabled[1],
             .brightness = ppu->brightness, .forced_blank = ppu->forcedBlank,
             .math_enabled = ppu->mathEnabled, .add_subscreen = ppu->addSubscreen,
-            .subtract_color = ppu->subtractColor, .half_color = ppu->halfColor,
+            .subtract_color = ppu->subtractColor, .half_color = ppu->halfColor != 0,
+            .mode7 = ppu->mode == 7 || mode7_lines >= SCHED_HEIGHT / 8,
         };
         if (reset_armed && reset_hook && reset_hook(frames + 1))
             longjmp(reset_jmp, 1);   /* see soft_reset */
@@ -642,8 +646,10 @@ static void start_line(void)
         autojoy_arm(line_start);
     }
     autojoy_update(line_start);
-    if (line <= SCHED_HEIGHT)
+    if (line <= SCHED_HEIGHT) {
+        mode7_lines += line > 0 && ppu->mode == 7;
         ppu_runLine(ppu, line);   /* line L draws row L-1 */
+    }
 }
 
 /* Master clock in line `ln` where the H/V timer raises the IRQ line, or

@@ -240,8 +240,8 @@ SDL's checks and, where installed, Vulkan's validation layers.
 Menus that cover more than 15–30% of the screen with UI ease the scene effects off.
 Three kinds of picture don't wait for that. A full-screen UI that the module knows of
 (`CT_SCENE_UI`: the pause menu, name entry, shops, the save screens) and a mode 7 picture
-are shown plain, as `off` shows them, with the look's own side fill. The world map in a 2D
-look keeps its light and bloom, but has no tilt and no depth of field.
+(at the last line, or on an eighth of the lines or more) are shown plain, as `off` shows
+them, with the look's own side fill. The world map in a 2D look keeps its light and bloom, but has no tilt and no depth of field.
 
 ## The 3D diorama (`hd2d3d`)
 
