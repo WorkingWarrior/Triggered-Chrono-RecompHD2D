@@ -65,8 +65,8 @@ int savestate_ready(const char **why)
 }
 
 /* port: the oldest module ABI whose states this build still loads. ABI 9
-   added the music and text exports, which change nothing a state holds,
-   so states saved at ABI 7 (or 8) still load; a section whose layout did
+   added the music and text exports and ABI 10 a scene mode, which change
+   nothing a state holds, so states saved at ABI 7 (to 9) still load; a section whose layout did
    change is refused by its length anyway. */
 #define SAVESTATE_ABI_MIN 7
 

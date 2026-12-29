@@ -179,6 +179,14 @@ target_compile_options(test_text_capture PRIVATE ${CT_WARN})
 add_test(NAME text_capture COMMAND test_text_capture)
 list(APPEND ct_game_tests text_capture)
 
+# port: the scene's kind and the world map's camera; no game data in it
+add_executable(test_scene_modes test/test_scene_modes.c scene.c world_scene.c sprites.c)
+target_include_directories(test_scene_modes PRIVATE ${CMAKE_SOURCE_DIR}/test
+    ${CMAKE_SOURCE_DIR}/runtime ${CMAKE_SOURCE_DIR}/third_party/snes)
+target_compile_options(test_scene_modes PRIVATE ${CT_WARN})
+add_test(NAME scene_modes COMMAND test_scene_modes)
+list(APPEND ct_game_tests scene_modes)
+
 ct_game_exe(test_c1_text test/test_c1_text.c)
 foreach(t format divten reencode)
     add_test(NAME c1_text_${t} COMMAND test_c1_text ${t})

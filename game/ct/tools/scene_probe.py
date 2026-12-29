@@ -163,6 +163,8 @@ def scene_text(w, oam, obj_size):
     decoded here independently from a WRAM dump and the OAM: the test
     (test/test_scene.py) compares the two. Field only; 'gen' is the module's
     own counter and is written as '?'."""
+    if w[0x500:0x504] == bytes([0x5C, 0x0E, 0x84, 0xC2]):   # menus, name entry
+        return ['mode 3']
     if w[0x500:0x504] != bytes([0x5C, 0x63, 0xEA, 0xC0]):
         return ['mode 0']
     mw, mh = max(w[L1_W], w[L2_W]), max(w[L1_H], w[L2_H])

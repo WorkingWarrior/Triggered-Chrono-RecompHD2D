@@ -79,10 +79,11 @@ void hd2d_render(const uint8_t *bgrx, const uint8_t *layers, const uint8_t *behi
 void hd2d_warmup(int out_w, int out_h);
 
 /* The scene the next hd2d_render shows (runtime/module.h, ct_scene_capture;
-   NULL: none). Only read while hd2d_wants_scene() says the preset uses
-   it; the pointer must stay valid through that render. */
+   NULL: none). Only read while hd2d_reads_scene() says the preset does;
+   the pointer must stay valid through that render. */
 void hd2d_set_scene(const ct_scene *scene);
-int hd2d_wants_scene(void);
+int hd2d_reads_scene(void);   /* any look with effects: by the scene's kind */
+int hd2d_wants_scene(void);   /* a 3D look: draws map views from it */
 
 /* Whether the current preset uses the behind G-buffer, so the caller can
    turn the PPU's (sched_set_behind) on only while it is needed. */

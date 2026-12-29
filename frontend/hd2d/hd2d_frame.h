@@ -29,6 +29,7 @@ typedef struct {
     float dof_radius;                 /* in texels of the half-size targets */
     float side_dim;                   /* the side fill's brightness, 0: none (black bars) */
     int effects, debug;
+    int plain;                        /* the 2D view without effects: a menu, or mode 7 */
     float time;                       /* the grain's seed, 0..1 */
     float osd_alpha;                  /* 0: no message */
     const char *osd_text;             /* a new message's text, else NULL */

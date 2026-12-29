@@ -787,6 +787,9 @@ metatile index (which picture it is) for that.
   176 for py 280, 283, 286, 288. `$E3/$E7` hold that / 8 (u16). The BG1 shadow `$20`/`$26`
   is the exact camera until the wrap (the PPU keeps 10 bits), so derive it from `$0283`,
   `$0285`.
+- In the opening's flyover the camera pans on its own, away from the party, so the module
+  takes it from the scroll when the two are more than 4 px apart: BG1's tilemap repeats
+  every 512 x 256 px, so `$20`/`$26` give the place within that, and `$E3/$E7` which one.
 - BG2 scrolls with BG1. **BG3 (the clouds) scrolls alone** (`$24`, `$2A`; the dump had
   HOFS `$FFB4`, VOFS `$26`).
 
@@ -853,7 +856,8 @@ metatile index (which picture it is) for that.
 
 ### W8. Proposed `ct_scene` extension for the world map
 
-**Since implemented** (ABI 7), in this form: `mode` `CT_SCENE_WORLD`; 8 px cells (one tile
+**Since implemented** (ABI 7; ABI 10 added `CT_SCENE_UI` for `$C2840E`), in this form: `mode`
+`CT_SCENE_WORLD`; 8 px cells (one tile
 each) at row stride `CT_SCENE_WORLD_STRIDE` (256) for the cells and the tilemaps;
 `CT_CELL_COVER`; exits as `CT_CELL_EVENT` cells (no separate list: the renderer needs only
 where they are); `wrap`, and BG3 as an *overlay* (`layer[2]`, `overlay_w/_h` in tiles,

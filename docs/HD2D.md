@@ -238,6 +238,10 @@ SDL's checks and, where installed, Vulkan's validation layers.
    its edges. Skipped when the picture covers the whole output.
 
 Menus that cover more than 15–30% of the screen with UI ease the scene effects off.
+Three kinds of picture don't wait for that. A full-screen UI that the module knows of
+(`CT_SCENE_UI`: the pause menu, name entry, shops, the save screens) and a mode 7 picture
+are shown plain, as `off` shows them, with the look's own side fill. The world map in a 2D
+look keeps its light and bloom, but has no tilt and no depth of field.
 
 ## The 3D diorama (`hd2d3d`)
 
@@ -262,14 +266,16 @@ what is on screen through an optional export, `ct_module_info.scene`
 (floor, solid, wall-ish, water, stairs, unknown) with flags (overhead: drawn over
 sprites; event), the objects with their foot point and the OAM entries that draw them,
 the player's object, the camera in map pixels, a map generation counter and a mode
-(map view or other). The engine adds the console's state (`ct_scene_capture`: VRAM,
+(map view, full-screen UI or other). The engine adds the console's state (`ct_scene_capture`: VRAM,
 CGRAM, OAM, the OBJ size and base, brightness). A module with no scene export, or a
 mode other than `CT_SCENE_FIELD` or `CT_SCENE_WORLD`, gets the 2D picture.
 
 For this game, `game/ct/scene.c` fills it from the addresses in [SCENE.md](SCENE.md). A
 frame is a map view while the field loop's NMI handler is installed (`$0500`), and the
-world map while the overworld's is (`game/ct/world_scene.c`); battles, menus and the
-title install their own. The generation counter changes when
+world map while the overworld's is (`game/ct/world_scene.c`); the menus' own makes it a
+full-screen UI (`CT_SCENE_UI`), and battles and the title install others.
+The world map's camera is where the console's BG1 scroll is, so the 3D view also follows
+it where it leaves the party (the opening's flyover). The generation counter changes when
 the map grids, property bytes or metatile tables hash differently, which also catches
 tiles changed in place. The `scene_decode` test checks the description against an
 independent decoding of the same WRAM and OAM (`scene_probe.py --text`).
@@ -531,8 +537,8 @@ cloud plane leaves the occlusion's input as the ground under it wrote it. The sp
 snapped to the render target's pixels, so below 100% FSR's upscale spreads one sprite
 pixel over a non-integer number of output pixels, as it does for the ground.
 
-**The pause menu and transitions** change the NMI vector, so the scene is `OTHER` and the
-picture crossfades to the 2D path, as in the field.
+**The pause menu and transitions** change the NMI vector, so the scene is `UI` or `OTHER` and
+the picture crossfades to the 2D path, as in the field.
 
 Where this is wrong:
 

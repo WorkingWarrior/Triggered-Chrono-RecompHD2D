@@ -789,8 +789,8 @@ static void present_plain(const uint8_t *bgrx)
     SDL_RenderPresent(ren);
 }
 
-/* port: the scene the 3D diorama look draws (module.h), captured once per
-   frame edge and only while the look uses it. */
+/* port: the scene (module.h) the 3D diorama look draws, and whose kind the
+   2D looks go by, captured once per frame edge and only while a look uses it. */
 static const ct_scene *scene_capture_now(void)
 {
     static ct_scene sc;
@@ -806,7 +806,7 @@ static const ct_scene *scene_capture_now(void)
 
 static const ct_scene *scene_now(void)
 {
-    return hd2d_wants_scene() ? scene_capture_now() : NULL;
+    return hd2d_reads_scene() ? scene_capture_now() : NULL;
 }
 
 /* One screenshot of a frame: HD-2D at shot_w x shot_h, else as is. */

@@ -85,9 +85,26 @@ def exits(w):
 
 
 def camera(w):
-    """Top-left of the 256x224 view in world px (wraps at 1536 x 1024)."""
-    px, py = u16(w, PX_X), u16(w, PX_Y)
-    return (px - 128) % (MAP_W * 16), (py - 112) % (MAP_H * 16)
+    """Top-left of the 256x224 view in world px (wraps at 1536 x 1024): where
+    BG1's scroll (it repeats every 512 x 256) and the camera in tiles put it,
+    or on the party when that is within 4 px of it."""
+    party = (u16(w, PX_X) - 128) % (MAP_W * 16), (u16(w, PX_Y) - 112) % (MAP_H * 16)
+
+    def apart(a, b, size):
+        return min((a - b) % size, (b - a) % size)
+
+    def axis(scroll, tiles, period, size):
+        scroll -= (scroll & 0x8000) << 1
+        tiles -= (tiles & 0x8000) << 1
+        for c in range(scroll % period, size, period):
+            if apart(c, tiles * 8 % size, size) <= 16:
+                return c
+        return scroll % size
+    shown = (axis(u16(w, SHADOW + 2), u16(w, CAM_X), 512, MAP_W * 16),
+             axis(u16(w, SHADOW + 8), u16(w, CAM_Y), 256, MAP_H * 16))
+    if apart(shown[0], party[0], MAP_W * 16) <= 4 and apart(shown[1], party[1], MAP_H * 16) <= 4:
+        return party
+    return shown
 
 
 def png(path, W, H, img):
@@ -163,7 +180,7 @@ def print_scene(w, oam):
     cx, cy = camera(w)
     print(f'party tile {w[TILE_X]},{w[TILE_Y]}  px {u16(w, PX_X)},{u16(w, PX_Y)}  '
           f'metatile {u16(w, PX_X) >> 4},{u16(w, PX_Y) >> 4}')
-    print(f'camera (world px, derived) {cx},{cy}; $E3/$E7 {u16(w, CAM_X)},{u16(w, CAM_Y)} (8 px tiles); '
+    print(f'camera (world px) {cx},{cy}; $E3/$E7 {u16(w, CAM_X)},{u16(w, CAM_Y)} (8 px tiles); '
           f'BG1 scroll {u16(w, SHADOW + 2)},{u16(w, SHADOW + 8)}')
     print(f'BGMODE {w[SHADOW]:02X}  BG1/2/3 HOFS {u16(w, SHADOW + 2)}/{u16(w, SHADOW + 4)}/'
           f'{u16(w, SHADOW + 6)}  VOFS {u16(w, SHADOW + 8)}/{u16(w, SHADOW + 10)}/{u16(w, SHADOW + 12)}')
@@ -267,9 +284,11 @@ def scene_text(w, vram, oam):
     vis = [v for _, _, v in ent]
     facing = w[0x0D70 + 0x28]
     party = []
+    sx = (px - cx + 256) % 1536 - 256 - SPR_OFS[0]
+    sy = (py - cy + 256) % 1024 - 256 - SPR_OFS[1]
     for e in range(128):
         x, y, _ = ent[e]
-        if vis[e] and x == 120 and y in (95, 79) and len(party) < 16:
+        if vis[e] and x == sx and y in (sy, sy - 16) and len(party) < 16:
             party.append(e)
             vis[e] = False
     objs = [(px % 1536, py % 1024, facing if facing <= 3 else -1, party)]

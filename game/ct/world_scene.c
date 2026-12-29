@@ -22,9 +22,11 @@ enum {
     NMI_VECTOR = 0x0500,
     LOCATION = 0x0100,             /* $1F0-$1F7: the world maps */
     PX_X = 0x0283, PX_Y = 0x0285,  /* the party, world px (u16) */
-    BG3_HOFS = 0x0024, BG3_VOFS = 0x002A,   /* the NMI's shadow (D = 0) */
+    BG1_HOFS = 0x0020, BG1_VOFS = 0x0026,   /* the NMI's shadows (D = 0) */
+    BG3_HOFS = 0x0024, BG3_VOFS = 0x002A,
     DEFS_FG = 0x3000, DEFS_BG = 0x3800,     /* 256 metatiles x 4 tilemap words */
     MAP_FG = 0x4000, MAP_BG = 0x5800,       /* 96 x 64 metatile indices */
+    CAM_TX = 0x00E3, CAM_TY = 0x00E7,       /* camera left / top, 8 px units (u16) */
     PROPS = 0x7000,                /* 2 bytes per ground metatile: 4 nibbles */
     EXITS = 0x7E00, N_EXITS = 0x1B38,       /* 7-byte records */
     MW = 96, MH = 64,              /* metatiles */
@@ -120,6 +122,28 @@ static void build(const uint8_t *w, unsigned map)
     }
 }
 
+static int wrapped(int v, int size) { return (v % size + size) % size; }
+
+/* The distance between two places on a map that wraps. */
+static int apart(int a, int b, int size)
+{
+    int d = wrapped(a - b, size);
+    return d < size - d ? d : size - d;
+}
+
+/* The camera on one axis, from what the console shows: BG1's tilemap repeats
+   every period px, so the scroll gives the place within one, whether or not
+   the game wrapped it; the camera in tiles says which one. If those disagree
+   the scroll is taken as it is. */
+static int camera_shown(unsigned scroll, unsigned tiles8, int period, int size)
+{
+    int s = (int16_t)scroll, near = wrapped((int16_t)tiles8 * 8, size);
+    for (int c = wrapped(s, period); c < size; c += period)
+        if (apart(c, near, size) <= 16)
+            return c;
+    return wrapped(s, size);
+}
+
 int ct_world_scene(ct_scene *out)
 {
     const uint8_t *w = bus_wram();
@@ -146,8 +170,18 @@ int ct_world_scene(ct_scene *out)
     out->map_id = map;
     out->map_generation = generation;
     int px = (int)u16at(w, PX_X), py = (int)u16at(w, PX_Y);
-    out->camera_x = ((px - 128) % (16 * MW) + 16 * MW) % (16 * MW);
-    out->camera_y = ((py - 112) % (16 * MH) + 16 * MH) % (16 * MH);
+    /* The party is in the middle of the view (W4), but not in the opening's
+       flyover, where the camera pans on its own. A few px apart is the same
+       frame's step seen half done. */
+    int cx = wrapped(px - 128, 16 * MW), cy = wrapped(py - 112, 16 * MH);
+    int bx = camera_shown(u16at(w, BG1_HOFS), u16at(w, CAM_TX), 512, 16 * MW);
+    int by = camera_shown(u16at(w, BG1_VOFS), u16at(w, CAM_TY), 256, 16 * MH);
+    if (apart(bx, cx, 16 * MW) > 4 || apart(by, cy, 16 * MH) > 4) {
+        cx = bx;
+        cy = by;
+    }
+    out->camera_x = cx;
+    out->camera_y = cy;
     out->cells = cells;
     out->wrap = 1;
 
@@ -193,7 +227,8 @@ int ct_world_scene(ct_scene *out)
         ey[e] = (int)(w0 >> 8);
         vis[e] = ey[e] < 224 && ex[e] > -16;   /* all pieces 16 x 16 here (OBSEL $60) */
     }
-    int sx = 128 - PARTY_OAM_DX, sy = 112 - PARTY_OAM_DY;
+    int sx = wrapped(px - cx + 256, 16 * MW) - 256 - PARTY_OAM_DX;
+    int sy = wrapped(py - cy + 256, 16 * MH) - 256 - PARTY_OAM_DY;
     for (int e = 0; e < 128 && ob->n_pieces < CT_SCENE_MAX_PIECES; e++)
         /* The 16 x 16 piece, and any piece on top of it (a 32 px tall pose). */
         if (vis[e] && ex[e] == sx && (ey[e] == sy || ey[e] == sy - 16)) {
@@ -233,8 +268,8 @@ int ct_world_scene(ct_scene *out)
                 }
             }
         }
-        o->x = ((out->camera_x + (x0 + x1) / 2) % (16 * MW) + 16 * MW) % (16 * MW);
-        o->y = ((out->camera_y + y1) % (16 * MH) + 16 * MH) % (16 * MH);
+        o->x = wrapped(out->camera_x + (x0 + x1) / 2, 16 * MW);
+        o->y = wrapped(out->camera_y + y1, 16 * MH);
     }
     return 0;
 }

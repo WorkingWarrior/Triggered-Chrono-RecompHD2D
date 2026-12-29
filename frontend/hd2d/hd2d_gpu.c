@@ -1715,6 +1715,12 @@ static void put_words(uint8_t *o, const uint16_t *w, Uint32 n)
 static int picture(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipe, SDL_GPUTexture *out,
                    const hd2d_frame *f, int is3d, float mix)
 {
+    hd2d_frame plain;
+    if (!is3d && f->plain) {
+        plain = *f;
+        plain.effects = 0;
+        f = &plain;
+    }
     g.pic3d = is3d;
     g.p.lit = !is3d ? g.t_lit : g.v.up ? g.v.up : g.v.lit;
     g.p.mat = is3d ? g.v.mat : g.t_mat;

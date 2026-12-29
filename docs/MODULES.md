@@ -114,6 +114,10 @@ reads memory, so hashes match a build without it. Both are only read while the p
 uses them. Save states from ABI 7 and 8 builds still load (`SAVESTATE_ABI_MIN`): the
 exports change nothing a state holds.
 
+Module ABI 10 added a scene mode, `CT_SCENE_UI`: a full-screen UI, which the looks show
+plain. States from ABI 7 to 9 builds still load; one saved by an ABI 10 build does not
+load in an older one.
+
 ## Guarantees
 
 - `module_parity` (ctest, needs the ROM): the engine plus the module matches the static

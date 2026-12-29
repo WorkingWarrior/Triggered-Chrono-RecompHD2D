@@ -412,6 +412,7 @@ int hd2d_debug(void) { return debug_view; }
 void hd2d_set_aspect(int a) { aspect_mode = a < 0 || a >= HD2D_ASPECTS ? 0 : a; }
 int hd2d_aspect(void) { return aspect_mode; }
 void hd2d_set_timing(int on) { timing = on; }
+int hd2d_reads_scene(void) { return presets[cur_preset].effects; }
 int hd2d_wants_scene(void) { return presets[cur_preset].scene3d; }
 double hd2d_last_ms(void) { return last_ms; }
 int hd2d_timing(void) { return timing; }
@@ -2173,7 +2174,7 @@ static void s3d_camera(const ct_scene *sc, float aspect, s3d_cam *c)
     /* The camera: looking at the middle of the console's view, tilted
        back from straight down, far enough off to show about its width. */
     /* The world map has a camera of its own (a higher one, if the user
-       likes), centred on the player and never stopped by edges (it wraps). */
+       likes), never stopped by edges (it wraps). */
     int world = sc->mode == CT_SCENE_WORLD;
     float zoom = world ? g.s3.wzoom : g.s3.zoom;
     float tilt_deg = (world ? g.s3.wtilt : g.s3.tilt) + g.s3.dtilt;   /* port: + the gyro's offset */
@@ -2182,9 +2183,9 @@ static void s3d_camera(const ct_scene *sc, float aspect, s3d_cam *c)
     float dist = 128.0f / zoom / (tanf(fovy * 0.5f) * aspect);
     float *at = c->at;
     at[0] = (float)sc->camera_x + 128.0f, at[1] = 0.0f, at[2] = (float)sc->camera_y + 120.0f;
-    if (world && sc->player < sc->n_objects) {
-        at[0] = (float)sc->object[sc->player].x;
-        at[2] = (float)sc->object[sc->player].y + 8.0f;
+    if (world && sc->wrap) {   /* the copy of the map the objects are placed on */
+        at[0] = fmodf(at[0], 8.0f * sc->map_w);
+        at[2] = fmodf(at[2] - 8.0f, 8.0f * sc->map_h) + 8.0f;
     }
     /* The console's camera stops at the map's edges. This one sees
        further at the top of the picture (and wider there), so it stops
@@ -2606,9 +2607,10 @@ static int s3d_render(const ct_scene *sc, const settings *s, int pw, int ph, int
 }
 
 /* The frame's analysis, eased across frames (dark_amt, field_amt, focus_y):
-   the UI's z level, and how much of the scene effects applies. */
-static float scene_update(const uint8_t *bgrx, const uint8_t *layers, const sched_ppu_state *st,
-                          int *ui_z)
+   the UI's z level, how much of the scene effects applies, and the 2D view's
+   settings (look2d: s, or for some scenes less). */
+static float scene_update(const settings *s, const uint8_t *bgrx, const uint8_t *layers,
+                          const sched_ppu_state *st, int *ui_z, settings *look2d)
 {
     float ui_frac, field_frac, focus_target, mean_luma;
     analyze(bgrx, layers, st, ui_z, &ui_frac, &field_frac, &focus_target, &mean_luma);
@@ -2627,6 +2629,18 @@ static float scene_update(const uint8_t *bgrx, const uint8_t *layers, const sche
     float field_target = field_frac < 0.2f ? 0.0f : field_frac > 0.45f ? 1.0f
                                                    : (field_frac - 0.2f) / 0.25f;
     field_amt += (field_target - field_amt) * 0.1f;
+    *look2d = *s;
+    const ct_scene *sc = g.s3.scene;
+    /* A full-screen UI has to be read, and mode 7's wide bright sky is nothing
+       the grade and bloom are made for: the plain picture. */
+    if ((sc && sc->mode == CT_SCENE_UI) || (st && st->mode == 7)) {
+        look2d->effects = 0;
+        scene_amt = 0.0f;
+    }
+    /* The world map is small print from high up: no band in focus, and no
+       tilt, which would show the ground's green around its towns. */
+    if (sc && sc->mode == CT_SCENE_WORLD)
+        look2d->tilt = look2d->dof_tilt = look2d->dof_depth = 0.0f;
     return scene_amt;
 }
 
@@ -2732,7 +2746,8 @@ void hd2d_frame_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_pp
     memset(f, 0, sizeof *f);
     g.frame++;
     picture_rect(ow, oh, &f->px, &f->py, &f->pw, &f->ph);
-    float a = scene_update(bgrx, layers, st, &f->ui_z);
+    settings flat;
+    float a = scene_update(s, bgrx, layers, st, &f->ui_z, &flat);
     if (!s->effects)
         a = 0.0f;
     f->scene_amt = a;
@@ -2751,9 +2766,9 @@ void hd2d_frame_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_pp
     f->focus_y = g.focus_y;
     f->focus_band = s->focus_band;
     f->focus_ramp = s->focus_ramp;
-    f->tilt = s->tilt * a * field_amt;
-    f->dof_tilt = s->dof_tilt * a * field_amt;
-    f->dof_depth = s->dof_depth * a * field_amt;
+    f->tilt = flat.tilt * a * field_amt;
+    f->dof_tilt = flat.dof_tilt * a * field_amt;
+    f->dof_depth = flat.dof_depth * a * field_amt;
     f->dof3_tilt = S3D_DOF_TILT * s->dof_tilt * a;
     f->dof3_depth = S3D_DOF_DEPTH * a;
     f->dof_radius = dof_radius_for(s, f->ph);
@@ -2762,6 +2777,7 @@ void hd2d_frame_begin(const uint8_t *bgrx, const uint8_t *layers, const sched_pp
     f->bloom_quarter_only = s->bloom_quarter_only;
     f->side_dim = wants_sides(s, f->px, f->py, f->pw, ow) ? s->side_dim : 0.0f;
     f->effects = s->effects;
+    f->plain = !flat.effects;
     f->debug = debug_view;
     f->time = (float)(g.frame % 997) / 997.0f;
     if (g.osd_frames > 0) {
@@ -2805,7 +2821,8 @@ void hd2d_render(const uint8_t *bgrx, const uint8_t *layers, const uint8_t *behi
     g.frame++;
 
     int ui_z;
-    float scene_amt = scene_update(bgrx, layers, st, &ui_z);
+    settings flat;   /* the 2D view's */
+    float scene_amt = scene_update(s, bgrx, layers, st, &ui_z, &flat);
     prof.analyze_ms[prof.slot] = ms_since(tc);
 
     p_glDisable(GL_DEPTH_TEST);
@@ -2869,7 +2886,7 @@ void hd2d_render(const uint8_t *bgrx, const uint8_t *layers, const uint8_t *behi
     float amt3 = g.s3.amt;
 
     if (amt3 < 1.0f)
-        light_pass(s, ui_z, scene_amt);
+        light_pass(&flat, ui_z, scene_amt);
 
     /* The on-screen message (5 draws it). */
     float osd_alpha = 0.0f;
@@ -2884,11 +2901,12 @@ void hd2d_render(const uint8_t *bgrx, const uint8_t *layers, const uint8_t *behi
     if (amt3 < 1.0f) {
         /* 2: the upscale into two planes, with the tilt: worked out in the
            passes that read the picture (bind_picture). */
-        float tilt = have_behind ? s->tilt * scene_amt * field_amt : 0.0f;
+        float tilt = have_behind ? flat.tilt * scene_amt * field_amt : 0.0f;
         /* Depth of field settings, shared by passes 3 and 5. */
-        float dof_tilt = s->dof_tilt * scene_amt * field_amt;
-        float dof_depth = s->dof_depth * scene_amt * field_amt;
-        post(s, px, py, pw, ph, ow, oh, offscreen, tilt, dof_tilt, dof_depth, osd_alpha, 0, 0.0f);
+        float dof_tilt = flat.dof_tilt * scene_amt * field_amt;
+        float dof_depth = flat.dof_depth * scene_amt * field_amt;
+        post(&flat, px, py, pw, ph, ow, oh, offscreen, tilt, dof_tilt, dof_depth, osd_alpha, 0,
+             0.0f);
     }
     if (amt3 > 0.0f) {
         int changed = 0;

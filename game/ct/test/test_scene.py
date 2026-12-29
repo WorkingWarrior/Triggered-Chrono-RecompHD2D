@@ -9,7 +9,8 @@ entries that draw them. Checked in Leene Square (frame 8700, static build)
 and the bell plaza (9200, the engine with the module loaded), that a
 battle (gato_win, 10800) is not a field scene, and the world map
 (world_map_save, 7600, the module: worldmap_probe.py --text, the same
-records at the world map's sizes plus the cloud overlay).
+records at the world map's sizes plus the cloud overlay), and the pause
+menu opened there (7800), which is a full-screen UI.
 
 usage: test_scene.py STATIC_BOOT ENGINE_BOOT MODULE REPLAY_DIR PROBE
 """
@@ -80,6 +81,8 @@ def main(argv: list[str]) -> int:
         bad |= check(probe, *capture([static_boot], gato, 10800, d, 'battle'), 0, 'battle 10800')
         bad |= check(wprobe, *capture([engine_boot, '--module', module], world, 7600, d, 'world'),
                      2, 'world 7600 (module)')
+        bad |= check(probe, *capture([engine_boot, '--module', module], world, 7800, d, 'menu'),
+                     3, 'pause menu 7800 (module)')
     return bad
 
 
