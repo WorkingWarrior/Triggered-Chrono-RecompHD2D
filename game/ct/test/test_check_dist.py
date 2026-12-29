@@ -92,6 +92,11 @@ def main(argv: list[str]) -> int:
         with zipfile.ZipFile(audiozip, 'w') as z:
             z.writestr('share/ct-recomp/packs/mine/music/song18.ogg', b'OggS' + os.urandom(60))
         expect([audiozip], 1, 'an audio pack song (.ogg) in a zip')
+        for name in ('packs/mine/song-24.pcm', 'packs/mine/song-24.bin'):
+            msuzip = os.path.join(d, 'with_msu1.zip')
+            with zipfile.ZipFile(msuzip, 'w') as z:
+                z.writestr(name, b'MSU1' + os.urandom(60))
+            expect([msuzip], 1, f'an MSU-1 song ({name}) in a zip')
         flactar = os.path.join(d, 'with_flac.tar')
         with tarfile.open(flactar, 'w') as t:
             info = tarfile.TarInfo('data/music/track.bin')

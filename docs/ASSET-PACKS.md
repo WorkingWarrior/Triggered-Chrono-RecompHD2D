@@ -39,8 +39,8 @@ from your own ROM:
 - **The project's packages never contain a pack.** `tools/check_dist.py` fails any
   package that holds a `pack.toml`, a picture named by a content key under
   `tiles/`, `sprites/` or `objects/`, or a sound file (`.ogg`, `.oga`, `.opus`,
-  `.flac`, `.wav`, `.mp3`, or Ogg or FLAC data under any name) in a `music/` or
-  `packs/` folder ([PACKAGING.md](PACKAGING.md)). Packs live only in your data folder.
+  `.flac`, `.wav`, `.mp3`, `.pcm`, or Ogg, FLAC or MSU-1 data under any name) in a
+  `music/` or `packs/` folder ([PACKAGING.md](PACKAGING.md)). Packs live only in your data folder.
 - **Sprite sheets are the game's art too.** The sheets `--pack-export-sheets` writes
   hold the game's own frames. A sheet you paint over, or feed to an AI image-to-image
   tool, is still derived from them, and so is every pose picture cut from it. Keep
@@ -498,7 +498,8 @@ game's music, in any form, is for your personal use only.
 
    `ct_boot --music-log` prints the same headless (with `--script` and a replay).
 2. **Put the files in a pack.** Ogg Vorbis (`.ogg`), FLAC (`.flac`) or WAV (`.wav`),
-   any sample rate, mono or stereo (more channels: the first two are played):
+   any sample rate, mono or stereo (more channels: the first two are played), or MSU-1
+   audio (`.pcm`; [a whole set of them](#from-an-msu-1-set)):
 
    ```
    ~/.local/share/ct-recomp/ct/packs/mymusic/
@@ -516,7 +517,8 @@ game's music, in any form, is for your personal use only.
    song = 0x45                 # the game's song id, as --music-log prints it
    file = "music/battle.ogg"   # relative to the pack
    loop = true                 # at the end, go on from loop_start (the default)
-   loop_start = 441000         # in the file's samples (frames), default 0
+   loop_start = 441000         # in the file's samples (frames); default 0, or the
+                               # loop point an MSU-1 file has in itself
    loop_end = 5292000          # default: the file's end
    volume = 0.8                # 0-4, default 1
    fade = "game"               # follow the game's fades (default); "none": ignore them
@@ -532,6 +534,25 @@ game's music, in any form, is for your personal use only.
 
 The engine-only build (`ct_sdl_engine`, the AppImage, the Flatpak) takes the same
 options; the music is followed by the game module (it needs no ROM data in the engine).
+
+### From an MSU-1 set
+
+A soundtrack made for the console's MSU-1 (files named like `NAME-24.pcm`) plays as it
+is: nothing is converted, and the ROM isn't patched. Copy the folder into your packs
+folder and let a tool write its `pack.toml`:
+
+```
+python3 game/ct/tools/msu1_pack.py ~/.local/share/ct-recomp/ct/packs/mymsu
+ct_sdl --pack mymsu
+```
+
+The number in a name is the game's song id, as in the
+[MSU-1 patch by qwertymodo](https://github.com/qwertymodo/ChronoTrigger-MSU1), and the
+songs that patch plays once get `loop = false`. The others go on from the loop point in
+the file. Numbers that aren't songs of the game (the patch's own attract music, 84, and
+films' sound, 100 and up) are left out, and so are files that aren't MSU-1 audio; the
+tool names them. A `pack.toml` that is already there is never changed. Only the sound
+files are used: the films of an MSU-1 set aren't played.
 
 ### How it works
 
@@ -562,9 +583,9 @@ options; the music is followed by the game module (it needs no ROM data in the e
    DSP): the music is silent and the effects stay, sample by sample. The console itself
    runs as before; only the engine's copy of its output changes.
 3. **Mixing** (`frontend/packs/music.c`). The file is streamed (stb_vorbis, dr_flac,
-   dr_wav), resampled to the output rate with the engine's band-limited resampler, and
-   added to the game's sound after the game's own resampler, before the volume. Starts,
-   stops and switches ramp over 20 ms; fades move linearly in time, as the game's do.
+   dr_wav; MSU-1 audio is read as it is), resampled to the output rate with the engine's
+   band-limited resampler, and added to the game's sound after the game's own resampler,
+   before the volume. Starts, stops and switches ramp over 20 ms; fades move linearly in time, as the game's do.
 
 With no `[[music]]` entry loaded, none of this runs: the engine doesn't watch the ports
 and the sound is byte for byte what it was (the `music_pack` test compares the sound

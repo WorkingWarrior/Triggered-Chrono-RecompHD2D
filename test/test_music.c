@@ -42,6 +42,42 @@ static void write_tone(const char *path, int rate, double seconds, double amp)
     wav_close(f);
 }
 
+/* The same tone as an MSU-1 file, at its 44.1 kHz: frames of it, half as
+   high on the right, with this loop point; extra bytes after the last
+   frame. */
+static void write_msu1(const char *path, uint32_t loop, int frames, int extra)
+{
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        fprintf(stderr, "cannot write %s\n", path);
+        exit(2);
+    }
+    fputs("MSU1", f);
+    for (int k = 0; k < 4; k++)
+        fputc((int)(loop >> (8 * k) & 255), f);
+    for (int k = 0; k < frames; k++) {
+        int l = (int)lrint(8000 * sin(2 * PI * 441.0 * k / 44100)), r = l / 2;
+        fputc(l & 255, f);
+        fputc(l >> 8 & 255, f);
+        fputc(r & 255, f);
+        fputc(r >> 8 & 255, f);
+    }
+    while (extra-- > 0)
+        fputc(0x7F, f);
+    fclose(f);
+}
+
+/* The largest step between neighbours on the left over [0, n). */
+static int largest_step(const int16_t *s, int n)
+{
+    int worst = 0;
+    for (int k = 1; k < n; k++) {
+        int d = abs(s[2 * k] - s[2 * (k - 1)]);
+        worst = d > worst ? d : worst;
+    }
+    return worst;
+}
+
 /* RMS of the left channel over frames [a, b). */
 static double rms(const int16_t *s, int a, int b)
 {
@@ -91,6 +127,18 @@ int main(int argc, char **argv)
     write_tone(path, 32000, 0.5, 8000);
     snprintf(path, sizeof path, "%s/music/once.wav", dir);
     write_tone(path, 48000, 0.25, 8000);
+    /* MSU-1: 441 Hz, so a period is 100 frames. Then the ones that can't
+       be played: no sound, not MSU-1 (and one that isn't there). */
+    snprintf(path, sizeof path, "%s/music/m-1.pcm", dir);
+    write_msu1(path, 11000, 22000, 3);
+    snprintf(path, sizeof path, "%s/music/short.pcm", dir);
+    write_msu1(path, 900, 1000, 0);
+    snprintf(path, sizeof path, "%s/music/past.pcm", dir);
+    write_msu1(path, 5000, 4000, 0);
+    snprintf(path, sizeof path, "%s/music/empty.pcm", dir);
+    write_msu1(path, 0, 0, 3);
+    snprintf(path, sizeof path, "%s/music/other.pcm", dir);
+    write_tone(path, 44100, 0.1, 8000);   /* a WAV by another name */
     snprintf(path, sizeof path, "%s/pack.toml", dir);
     FILE *f = fopen(path, "w");
     fprintf(f, "# A test pack of synthetic tones (test_music.c).\n"
@@ -99,6 +147,11 @@ int main(int argc, char **argv)
                "[[music]]\nsong = 0x19\nfile = \"music/once.wav\"\nloop = false\n\n"
                "[[music]]\nsong = 0x1A\nfile = \"music/loop.wav\"\nfade = \"none\"\n"
                "volume = 0.5\n\n[[tile]]\nkey = \"0000000000000001\"\n");
+    static const char *const msu1[] = {"m-1", "short", "past", "empty", "other", "none"};
+    for (int k = 0; k < 6; k++)
+        fprintf(f, "\n[[music]]\nsong = %d\nfile = \"music/%s.pcm\"\n", 0x20 + k, msu1[k]);
+    fprintf(f, "\n[[music]]\nsong = 0x26\nfile = \"music/m-1.pcm\"\nloop = false\n");
+    fprintf(f, "\n[[music]]\nsong = 0x27\nfile = \"music/m-1.pcm\"\nloop_start = 21950\n");
     for (int k = 2; k < argc; k++)
         fprintf(f, "\n[[music]]\nsong = %d\nfile = \"%s\"\n", 0x40 + k, argv[k]);
     fclose(f);
@@ -115,7 +168,7 @@ int main(int argc, char **argv)
 
     const char *dirs[1] = {dir};
     int n = music_load(dirs, 1);
-    CHECK(n == 3 + argc - 2, "pack.toml: %d songs", n);
+    CHECK(n == 11 + argc - 2, "pack.toml: %d songs", n);
     CHECK(music_file(0x18) && strstr(music_file(0x18), "music/loop.wav"), "song 0x18's file");
     CHECK(!music_file(0x30), "song 0x30 is not in the pack");
 
@@ -190,6 +243,43 @@ int main(int argc, char **argv)
           rms(buf, 2400, 9600));
     e = ev(CT_MUSIC_FADE, 0, 255, 0);
     music_event(&e, 10);
+
+    /* MSU-1 audio: both sides, its pitch, and the loop from the file's own
+       point without a jump (from 22000 back to 11000: whole periods). */
+    for (int k = 0; k < 3; k++) {   /* 0x22's point is past its end: from the start */
+        e = ev(CT_MUSIC_PLAY, 0x20 + k, 0, 0);
+        music_event(&e, 11);
+        CHECK(music_replacing(), "%s.pcm opens", msu1[k]);
+        render(RATE * 2);
+        double l = rms(buf, 2400, RATE * 2), r = rms(buf + 1, 2400, RATE * 2 - 1);
+        double fq = freq(buf, 2400, RATE * 2);
+        CHECK(fabs(l - 5657) < 100 && fabs(r - l / 2) < 50 && fabs(fq - 441) < 2,
+              "%s.pcm: RMS %.0f left, %.0f right, %.1f Hz", msu1[k], l, r, fq);
+        CHECK(largest_step(buf, RATE * 2) < 600, "%s.pcm: no click at the loop: %d", msu1[k],
+              largest_step(buf, RATE * 2));
+    }
+    for (int k = 3; k < 6; k++) {
+        e = ev(CT_MUSIC_PLAY, 0x20 + k, 0, 0);
+        music_event(&e, 11);
+        CHECK(!music_replacing(), "%s.pcm is refused: the game's music plays", msu1[k]);
+    }
+    render(4800);
+    e = ev(CT_MUSIC_PLAY, 0x26, 0, 0);
+    music_event(&e, 11);
+    render(RATE);
+    CHECK(rms(buf, 2400, 23000) > 5000 && rms(buf, 24500, RATE) == 0,
+          "loop = false: the file's loop point is left alone (%.0f, %.0f)",
+          rms(buf, 2400, 23000), rms(buf, 24500, RATE));
+    /* loop_start in pack.toml comes before the file's: 50 frames, half a
+       period, over and over: only the falling half, never above 0. */
+    e = ev(CT_MUSIC_PLAY, 0x27, 0, 0);
+    music_event(&e, 11);
+    render(RATE);
+    double sum = 0;
+    for (int k = 30000; k < RATE; k++)
+        sum += buf[2 * k];
+    CHECK(sum / (RATE - 30000) < -4000, "loop_start wins over the file's: mean %.0f",
+          sum / (RATE - 30000));
 
     /* The decoders: each extra file, a 440 Hz tone. */
     for (int k = 2; k < argc; k++) {
