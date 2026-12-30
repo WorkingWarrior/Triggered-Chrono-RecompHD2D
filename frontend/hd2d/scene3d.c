@@ -696,7 +696,8 @@ static void find_runs(build_ctx *c)
                            cl->cls == CT_CELL_SOLID;
             c->solid[y][x] = !c->bed[y][x] &&
                              (cl->cls == CT_CELL_SOLID || cl->cls == CT_CELL_WALLISH);
-            c->raised[y][x] = !empty && !c->bed[y][x] && (c->solid[y][x] || (cl->flags & CT_CELL_OVERHEAD));
+            c->raised[y][x] = !empty && !c->bed[y][x] &&
+                              (c->solid[y][x] || (cl->flags & CT_CELL_OVERHEAD));
         }
 }
 

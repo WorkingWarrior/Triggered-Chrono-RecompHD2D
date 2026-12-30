@@ -1930,7 +1930,8 @@ static void s3d_palette(const ct_scene *sc, uint8_t *pal)
 static int s3d_rebuild_map(const ct_scene *sc, const s3d_params *p)
 {
     uint32_t eh = s3d_empty_hash(sc);
-    if (!s3d_find_beds(sc) && g.s3.have_map && sc->map_generation == g.s3.map_gen && eh == g.s3.empty_hash &&
+    if (!s3d_find_beds(sc) && g.s3.have_map &&
+        sc->map_generation == g.s3.map_gen && eh == g.s3.empty_hash &&
         sc->mode == g.s3.map_mode && g.model_built == g.model_gen && !s3d_rooms_changed(sc))
         return 0;
     /* port: asset packs' models: their cell hook first, then (s3d_update,
