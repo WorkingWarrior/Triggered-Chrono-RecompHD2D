@@ -553,6 +553,7 @@ the file. Numbers that aren't songs of the game (the patch's own attract music, 
 films' sound, 100 and up) are left out, and so are files that aren't MSU-1 audio; the
 tool names them. A `pack.toml` that is already there is never changed. Only the sound
 files are used: the films of an MSU-1 set aren't played.
+Tried with made-up files so far, not yet with a real set in the game.
 
 ### How it works
 
