@@ -207,6 +207,108 @@ static void test_rooms(void)
     s3d_mesh_free(&m);
 }
 
+/* A bed, cells (6..7, 4..6), against a wall whose bottom row is 3; the sleeper is
+   a 32x32 picture of four large entries, its foot at the bed's middle. */
+enum { BW = 12, BH = 10 };
+static void bed_scene(ct_scene *s, uint32_t map)
+{
+    make_scene(s);
+    memset(oam, 0, sizeof oam);
+    for (int e = 0; e < 128; e++)
+        oam[2 * e] = 0xF0 << 8;
+    s->map_id = map;
+    s->map_w = BW;
+    s->map_h = BH;
+    for (int y = 0; y < 2 * BH; y++)
+        for (int x = 0; x < 2 * BW; x++)
+            tiles[1][y * CT_SCENE_STRIDE + x] = 1;
+    for (int y = 0; y < BH; y++)
+        for (int x = 0; x < BW; x++)
+            cells[y * CT_SCENE_MAX_CELLS + x] = (ct_scene_cell){
+                .cls = y < 4 || ((x == 6 || x == 7) && y < 7) ? CT_CELL_SOLID : CT_CELL_FLOOR};
+    memset(tiles[0], 0, sizeof tiles[0]);
+    for (int x = 12; x < 16; x++)   /* the blanket: BG1, over sprites, on row 6 */
+        tiles[0][12 * CT_SCENE_STRIDE + x] = 0x2001;
+    cells[6 * CT_SCENE_MAX_CELLS + 6].flags = cells[6 * CT_SCENE_MAX_CELLS + 7].flags =
+        CT_CELL_OVERHEAD;
+    s->n_objects = 1;
+    s->player = 0;
+    s->object[0] = (ct_scene_object){.x = 112, .y = 108, .n_pieces = 4, .piece = {0, 1, 2, 3}};
+    for (int e = 0; e < 4; e++) {
+        oam[2 * e] = (uint16_t)((76 + 16 * (e >> 1)) << 8 | (96 + 16 * (e & 1)));
+        oam[2 * e + 1] = 0x2002;   /* priority 2: under the blanket */
+    }
+    oam[0x100] = 0xAA;
+}
+
+/* The highest and lowest point of the picture's quads. */
+static void spans(const s3d_mesh *m, float *lo, float *hi)
+{
+    *lo = 1e9f, *hi = -1e9f;
+    for (int k = 0; k < m->nv; k++) {
+        *lo = m->v[k].y < *lo ? m->v[k].y : *lo;
+        *hi = m->v[k].y > *hi ? m->v[k].y : *hi;
+    }
+}
+
+static int frames_of(const ct_scene *s, int n)
+{
+    int changed = 0;
+    while (n--)
+        changed += s3d_find_beds(s);
+    return changed;
+}
+
+static void test_beds(void)
+{
+    static ct_scene s;
+    s3d_mesh m = {0}, sp = {0};
+    s3d_params p = {3, 1.0f};
+    float lo, hi;
+    bed_scene(&s, 100);
+    CHECK(frames_of(&s, 6) == 0, "a bed at once");
+    s3d_build_map(&s, &p, &m);
+    s3d_build_sprites(&s, &p, &sp);
+    spans(&sp, &lo, &hi);
+    CHECK(hi - lo > 20, "stands until still: %g", hi - lo);
+    CHECK(has_vertex(&m, 96, 48, 112), "the bed stood up, as a wall");
+    CHECK(frames_of(&s, 10) == 1, "one bed, found once");
+    s3d_build_map(&s, &p, &m);
+    s3d_build_sprites(&s, &p, &sp);
+    CHECK(has_vertex(&m, 96, 0, 112) && !has_vertex(&m, 96, 48, 112), "the bed flat");
+    CHECK(has_vertex(&m, 96, 48, 64), "the wall behind it stands, from the bed's end");
+    CHECK(has_vertex(&m, 96, 0.66f, 96), "the blanket over the sleeper");
+    spans(&sp, &lo, &hi);
+    CHECK(sp.ni / 6 == 16 && lo > 0.06f && hi < 0.6f, "the sleeper between: %g-%g", lo, hi);
+    CHECK(has_vertex(&sp, 96, 0.3f + 0.127f, 76), "where the console has it");
+    /* Up and off: stands at once; the bed stays as it is. */
+    s.object[0].y += 1;
+    CHECK(frames_of(&s, 1) == 0, "the bed changes when he gets up");
+    s3d_build_sprites(&s, &p, &sp);
+    spans(&sp, &lo, &hi);
+    CHECK(hi - lo > 20, "gets up: %g", hi - lo);
+    /* Another map: forgotten. */
+    s.map_id = 101;
+    CHECK(frames_of(&s, 1) == 1, "another map builds again");
+    s3d_build_map(&s, &p, &m);
+    CHECK(has_vertex(&m, 96, 48, 112), "no bed on another map");
+
+    /* No beds: beside a long counter, on a single block, on the floor, at a
+       wall, and on a table's front edge with the picture above it. */
+    for (int k = 0; k < 5; k++) {
+        bed_scene(&s, 200 + (uint32_t)k);
+        for (int y = 4; y < 7; y++)
+            for (int x = 0; x < BW; x++) {
+                int solid = k == 0 ? y >= 5 && x >= 2 && x < 9 : k == 1 ? y == 6 && x == 7
+                          : k == 2 ? 0 : k == 3 ? 1 : y == 6 && x >= 6 && x < 8;
+                cells[y * CT_SCENE_MAX_CELLS + x].cls = solid ? CT_CELL_SOLID : CT_CELL_FLOOR;
+            }
+        CHECK(frames_of(&s, 20) == 0, "case %d: a bed", k);
+    }
+    s3d_mesh_free(&m);
+    s3d_mesh_free(&sp);
+}
+
 static void test_sprites(void)
 {
     static ct_scene s;
@@ -363,6 +465,7 @@ int main(void)
 {
     test_map();
     test_rooms();
+    test_beds();
     test_sprites();
     test_world();
     if (fails)

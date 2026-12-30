@@ -114,6 +114,14 @@ void s3d_map_bounds(int *x0, int *z0, int *x1, int *z1);
    become void. Nonzero when that view shows others now: build again. */
 int s3d_rooms_changed(const ct_scene *s);
 
+/* Someone who lies on a bed: an object that keeps still on a small island of
+   blocked cells, its picture within it. That furniture isn't stood up but
+   stays the flat picture the console draws, for as long as the map is loaded,
+   and the object is laid on it, under the tiles the console draws over it.
+   Call once a frame, before the two builders: nonzero when s3d_build_map has
+   to run again. */
+int s3d_find_beds(const ct_scene *s);
+
 /* For tests and the renderer: the inferred height (px) of the top of the
    raised geometry over cell (x, z) of the world grid (16 px cells), from
    the last s3d_build_map. */

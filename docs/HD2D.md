@@ -308,6 +308,14 @@ from the cells (all of them generic: a cell's class and its tiles' priority bits
    puts it over that cell's tiles in the original (priority 3, or tiles that aren't
    overhead) stands in front of the wall, or on top of it, at the same screen row.
    Entries no object owns (effects, markers) stand at their own bottom edge.
+7. Someone lying on a bed (`s3d_find_beds`): an object that keeps still for 8 frames on
+   furniture, a small island of blocked cells (2 to 5 cells deep or 2 to 4 wide, ending at
+   the wall behind it), its picture within it. That furniture stays the flat picture the
+   console draws, until another map loads, and the object is laid on it at its place on
+   the console's screen, between the tiles the console draws under and over it (a
+   blanket). When it moves it stands up again. Nothing tells a sleeper from someone who
+   stands still on a table, who is then laid down too. `CT_HD2D_ROOMS=1` prints every
+   object that keeps still on a blocked cell, the cells around it and what was made of it.
 
 Where these are wrong:
 

@@ -143,6 +143,7 @@ typedef struct {
     int8_t run_a[MAXC][MAXC], run_b[MAXC][MAXC], run_h[MAXC][MAXC];   /* -1: not in a run */
     uint8_t solid[MAXC][MAXC];
     uint8_t boxed[MAXC][MAXC];      /* its floor is inside a box */
+    uint8_t bed[MAXC][MAXC];        /* s3d_find_beds': blocked, but left flat */
     uint8_t hooked[MAXC][MAXC];     /* the cell hook drew it (or nothing) */
 } build_ctx;
 
@@ -524,6 +525,162 @@ static const ct_scene *pick_rooms(const ct_scene *s)
     return &rooms.s;
 }
 
+/* ---- beds ---- */
+
+enum { BED_STILL = 8,   /* frames an object keeps still before it lies */
+       BED_SIDE = 4, BED_DEEP = 5 };   /* a bed's largest size, cells */
+/* Heights of what lies on a bed, in the console's order: the bed (0), its
+   sprites, the tiles over them, sprites over those. */
+static const float bed_over = 0.6f, bed_sprite[4] = {-1, -1, 0.3f, 0.9f};
+static struct {
+    int have;
+    uint32_t map_id;
+    uint8_t bed[MAXC][MAXC];
+    struct { int32_t x, y; int still; } o[CT_SCENE_MAX_OBJECTS];
+} beds;
+
+static int oam_visible(const ct_scene *s, int e, int *x, int *y, int *size);
+
+/* Strictly blocked: shaped cells (corners, slopes) are no furniture. */
+static int block(const ct_scene *s, int x, int y)
+{
+    return x >= 0 && y >= 0 && x < s->map_w && y < s->map_h &&
+           s->cells[y * MAXC + x].cls == CT_CELL_SOLID;
+}
+
+/* The object's picture on the map, px; 0: it shows none. */
+static int object_box(const ct_scene *s, const ct_scene_object *o, int b[4])
+{
+    b[0] = b[1] = 1 << 24;
+    b[2] = b[3] = -(1 << 24);
+    for (int j = 0; j < o->n_pieces; j++) {
+        int x, y, size;
+        if (!oam_visible(s, o->piece[j] & 127, &x, &y, &size))
+            continue;
+        x += s->camera_x;
+        y += s->camera_y;
+        b[0] = x < b[0] ? x : b[0];
+        b[1] = y < b[1] ? y : b[1];
+        b[2] = x + size > b[2] ? x + size : b[2];
+        b[3] = y + size > b[3] ? y + size : b[3];
+    }
+    return b[2] > b[0];
+}
+
+/* The furniture under a point: r = its cells x0, y0, x1, y1 (inclusive).
+   NULL, or why there is none. */
+static const char *furniture(const ct_scene *s, int fx, int fy, int r[4])
+{
+    int b = fy, x0 = fx, x1 = fx, y0 = fy;
+    while (block(s, fx, b + 1) && b - fy < BED_DEEP)
+        b++;
+    if (b - fy >= BED_DEEP || b + 1 >= s->map_h)
+        return "too deep";
+    /* The columns beside it that end at the same row. */
+#define SAME(x) (block(s, x, b) && block(s, x, fy) && !cell_solid(s, x, b + 1))
+    while (x1 - x0 < BED_SIDE && SAME(x0 - 1))
+        x0--;
+    while (x1 - x0 < BED_SIDE && SAME(x1 + 1))
+        x1++;
+#undef SAME
+    if (x1 - x0 >= BED_SIDE)
+        return "too wide";
+    /* North until the wall behind it: where both sides are blocked too. */
+    for (; y0 > 0; y0--) {
+        int all = 1;
+        for (int x = x0; x <= x1; x++)
+            all &= block(s, x, y0 - 1);
+        if (!all || ((x0 == 0 || cell_solid(s, x0 - 1, y0 - 1)) &&
+                     (x1 + 1 >= s->map_w || cell_solid(s, x1 + 1, y0 - 1))))
+            break;
+        if (b - y0 + 1 >= BED_DEEP)
+            return "too deep";
+    }
+    if (x0 == x1 && y0 == b)
+        return "a single cell";
+    r[0] = x0, r[1] = y0, r[2] = x1, r[3] = b;
+    return NULL;
+}
+
+/* Does the object's picture lie within the beds marked in bed[][]? */
+static int on_bed(const ct_scene *s, uint8_t bed[MAXC][MAXC], const ct_scene_object *o)
+{
+    int b[4], fx = o->x >> 4, fy = (o->y - 1) >> 4;
+    if (fx < 0 || fy < 0 || fx >= s->map_w || fy >= s->map_h || !bed[fy][fx] ||
+        !object_box(s, o, b))
+        return 0;
+    int mx = (b[0] + b[2]) >> 5, my = (b[1] + b[3]) >> 5;
+    return mx >= 0 && my >= 0 && mx < s->map_w && my < s->map_h && bed[my][mx];
+}
+
+int s3d_find_beds(const ct_scene *s)
+{
+    if (s->mode != CT_SCENE_FIELD || !s->cells || !s->oam || s->map_w > MAXC || s->map_h > MAXC)
+        return 0;
+    int changed = 0;
+    if (!beds.have || beds.map_id != s->map_id) {
+        for (int k = 0; k < MAXC * MAXC && !changed; k++)
+            changed = beds.bed[k / MAXC][k % MAXC];
+        memset(&beds, 0, sizeof beds);
+        beds.have = 1;
+        beds.map_id = s->map_id;
+    }
+    for (int k = 0; k < CT_SCENE_MAX_OBJECTS; k++) {
+        const ct_scene_object *o = &s->object[k];
+        if (k >= s->n_objects || !o->n_pieces || o->x != beds.o[k].x || o->y != beds.o[k].y) {
+            beds.o[k].still = 0;
+            if (k < s->n_objects)
+                beds.o[k].x = o->x, beds.o[k].y = o->y;
+            continue;
+        }
+        if (beds.o[k].still < BED_STILL && ++beds.o[k].still < BED_STILL)
+            continue;
+        int fx = o->x >> 4, fy = (o->y - 1) >> 4, r[4] = {0}, b[4];
+        if (beds.o[k].still > BED_STILL || !block(s, fx, fy) || !object_box(s, o, b))
+            continue;
+        beds.o[k].still = BED_STILL + 1;   /* looked at, until it moves */
+        const char *no = beds.bed[fy][fx] ? "known" : furniture(s, fx, fy, r);
+        if (!no) {
+            static uint8_t mark[MAXC][MAXC];
+            memset(mark, 0, sizeof mark);
+            for (int y = r[1]; y <= r[3]; y++)
+                memset(&mark[y][r[0]], 1, (size_t)(r[2] - r[0] + 1));
+            if (!on_bed(s, mark, o))
+                no = "the picture is beside it";
+            else
+                for (int y = r[1]; y <= r[3]; y++)
+                    memcpy(&beds.bed[y][r[0]], &mark[y][r[0]], (size_t)(r[2] - r[0] + 1));
+            changed |= !no;
+        }
+        const char *say = getenv("CT_HD2D_ROOMS");
+        if (say && *say && *say != '0') {
+            fprintf(stderr, "scene3d: map 0x%03x, object %d still at %d,%d on a blocked cell: ",
+                    (unsigned)s->map_id, k, (int)o->x, (int)o->y);
+            if (no)
+                fprintf(stderr, "no bed (%s)", no);
+            else
+                fprintf(stderr, "a bed, cells %d,%d-%d,%d", r[0], r[1], r[2], r[3]);
+            fprintf(stderr, "; picture %d,%d-%d,%d, priorities", b[0], b[1], b[2], b[3]);
+            for (int j = 0; j < o->n_pieces; j++)
+                fprintf(stderr, " %d", s->oam[2 * (o->piece[j] & 127) + 1] >> 12 & 3);
+            /* the cells around: # blocked, + shaped, ^ with tiles over sprites */
+            fprintf(stderr, "; cells from %d,%d:", fx - 4, fy - 5);
+            for (int y = fy - 5; y <= fy + 3; y++) {
+                fputc(' ', stderr);
+                for (int x = fx - 4; x <= fx + 4; x++) {
+                    int in = x >= 0 && y >= 0 && x < s->map_w && y < s->map_h;
+                    const ct_scene_cell *cl = in ? &s->cells[y * MAXC + x] : NULL;
+                    fputc(!in ? ' ' : block(s, x, y) ? (cl->flags & CT_CELL_OVERHEAD ? '^' : '#')
+                          : cell_solid(s, x, y) ? '+'
+                          : cl->flags & CT_CELL_OVERHEAD ? '~' : '.', stderr);
+                }
+            }
+            fputc('\n', stderr);
+        }
+    }
+    return changed;
+}
+
 static void find_runs(build_ctx *c)
 {
     const ct_scene *s = c->s;
@@ -535,8 +692,11 @@ static void find_runs(build_ctx *c)
             const ct_scene_cell *cl = &s->cells[y * CT_SCENE_MAX_CELLS + x];
             int empty = hidden_cell[y][x] || cell_empty(s, x, y);
             c->empty[y][x] = (uint8_t)empty;
-            c->solid[y][x] = cl->cls == CT_CELL_SOLID || cl->cls == CT_CELL_WALLISH;
-            c->raised[y][x] = !empty && (c->solid[y][x] || (cl->flags & CT_CELL_OVERHEAD));
+            c->bed[y][x] = beds.have && beds.map_id == s->map_id && beds.bed[y][x] &&
+                           cl->cls == CT_CELL_SOLID;
+            c->solid[y][x] = !c->bed[y][x] &&
+                             (cl->cls == CT_CELL_SOLID || cl->cls == CT_CELL_WALLISH);
+            c->raised[y][x] = !empty && !c->bed[y][x] && (c->solid[y][x] || (cl->flags & CT_CELL_OVERHEAD));
         }
 }
 
@@ -589,8 +749,11 @@ static void emit_cell(build_ctx *c, int x, int y)
     if (c->empty[y][x])
         return;
     int in_run = c->run_b[y][x] >= 0, solid = c->solid[y][x];
-    place fl, up;
+    place fl, up, over;
     floor_place(&fl, x, y);
+    over = fl;
+    if (c->bed[y][x])
+        over.o[1] += bed_over;
     if (in_run)
         raised_place(c, &up, x, y);
     int floor_drawn[4] = {0};
@@ -606,7 +769,7 @@ static void emit_cell(build_ctx *c, int x, int y)
             uint32_t base = !rise && li == 0 ? S3D_OPAQUE : 0;
             if (!rise)
                 floor_drawn[q] = 1;
-            emit_quarter(c, L, e, rise ? &up : &fl, q, li, base);
+            emit_quarter(c, L, e, rise ? &up : e & 0x2000 ? &over : &fl, q, li, base);
         }
     }
     /* Ground under raised tiles that no box covers: the ground north of the
@@ -616,13 +779,15 @@ static void emit_cell(build_ctx *c, int x, int y)
     int src = -1, sx = x;
     for (int k = 0; k < 2 && src < 0; k++) {
         int r = k == 0 ? c->run_a[y][x] - 1 : c->run_b[y][x] + 1;
-        if (r >= 0 && r < s->map_h && !c->raised[r][x] && !c->empty[r][x])
+        if (r >= 0 && r < s->map_h && !c->raised[r][x] && !c->empty[r][x] &&
+            !c->bed[r][x])
             src = r;
     }
     /* Else the cell beside it, west or east (a post between two others). */
     for (int k = 0; k < 2 && src < 0; k++) {
         int nx = k == 0 ? x - 1 : x + 1;
-        if (nx >= 0 && nx < s->map_w && !c->raised[y][nx] && !c->empty[y][nx]) {
+        if (nx >= 0 && nx < s->map_w && !c->raised[y][nx] && !c->empty[y][nx] &&
+            !c->bed[y][nx]) {
             src = y;
             sx = nx;
         }
@@ -779,6 +944,59 @@ static void emit_piece(const ct_scene *s, s3d_mesh *m, int e, float foot_z, floa
         }
 }
 
+static int entry_priority(const ct_scene *s, int e)
+{
+    return s->oam[2 * (e & 127) + 1] >> 12 & 3;
+}
+
+/* One OAM entry flat on a bed, where the console has it. Priorities 0 and 1
+   are under the bed's own tiles. */
+static void emit_piece_flat(const ct_scene *s, s3d_mesh *m, int e)
+{
+    int x, y, size, pr = entry_priority(s, e);
+    if (!oam_visible(s, e, &x, &y, &size) || bed_sprite[pr] < 0)
+        return;
+    uint16_t w1 = s->oam[2 * e + 1];
+    int hf = (w1 >> 14) & 1, vf = (w1 >> 15) & 1, n = size / 8;
+    uint32_t base = s->obj_chr[(w1 >> 8) & 1], pal = (w1 >> 9) & 7;
+    const float U[3] = {1, 0, 0}, V[3] = {0, 0, 1};
+    for (int ty = 0; ty < n; ty++)
+        for (int tx = 0; tx < n; tx++) {
+            int col = hf ? n - 1 - tx : tx, row = vf ? n - 1 - ty : ty;
+            int used = ((((w1 & 0xFF) >> 4) + row) << 4) | (((w1 & 0xF) + col) & 0xF);
+            float tl[3] = {(float)(s->camera_x + x + tx * 8),
+                           bed_sprite[pr] + (float)(127 - e) * 0.001f,
+                           (float)(s->camera_y + y + ty * 8)};
+            s3d_emit(m, tl, U, V,
+                     ((base + (uint32_t)used * 16) & S3D_ADDR_MASK) | pal << S3D_PAL_SHIFT |
+                         S3D_OBJ | (uint32_t)S3D_N_SPRITE << S3D_NORMAL_SHIFT,
+                     hf, vf);
+        }
+}
+
+/* The whole object: its pack's picture where all of it has one priority. */
+static void lay_object(const ct_scene *s, s3d_mesh *m, int k)
+{
+    const ct_scene_object *o = &s->object[k];
+    int pr = entry_priority(s, o->piece[0]), same = bed_sprite[pr] >= 0;
+    for (int j = 1; j < o->n_pieces; j++)
+        same &= entry_priority(s, o->piece[j]) == pr;
+    s3d_sprite_image im;
+    if (same && sprite_hook && sprite_hook(sprite_hook_user, s, k, &im)) {
+        float tl[3] = {(float)(s->camera_x + im.x),
+                       bed_sprite[pr] + (float)(127 - (o->piece[0] & 127)) * 0.001f,
+                       (float)(s->camera_y + im.y)};
+        const float U[3] = {(float)im.w / 8.0f, 0, 0}, V[3] = {0, 0, (float)im.h / 8.0f};
+        s3d_emit(m, tl, U, V,
+                 (im.tile & (S3D_PACKED | S3D_ENTRY_MASK)) | S3D_OBJ |
+                     (uint32_t)S3D_N_SPRITE << S3D_NORMAL_SHIFT,
+                 im.hflip, im.vflip);
+        return;
+    }
+    for (int j = 0; j < o->n_pieces; j++)
+        emit_piece_flat(s, m, o->piece[j] & 127);
+}
+
 int s3d_build_sprites(const ct_scene *s, const s3d_params *p, s3d_mesh *m)
 {
     m->nv = m->ni = m->ni_floor = 0;
@@ -786,10 +1004,18 @@ int s3d_build_sprites(const ct_scene *s, const s3d_params *p, s3d_mesh *m)
     if (s->mode != CT_SCENE_FIELD || !s->oam || !s->vram)
         return 0;
     uint8_t owned[128] = {0};
+    int lying = 0;
     for (int k = 0; k < s->n_objects && k < CT_SCENE_MAX_OBJECTS; k++) {
         const ct_scene_object *o = &s->object[k];
         if (!o->n_pieces)
             continue;
+        if (ctx_ok && beds.o[k].still >= BED_STILL && on_bed(s, ctx.bed, o)) {
+            lay_object(s, m, k);
+            for (int j = 0; j < o->n_pieces; j++)
+                owned[o->piece[j] & 127] = 1;
+            lying = 1;
+            continue;
+        }
         int foot_sy = (int)(o->y - s->camera_y);
         /* The sprite's lowest row stands on the floor, never under it. */
         int bottom = -100000;
@@ -848,6 +1074,11 @@ int s3d_build_sprites(const ct_scene *s, const s3d_params *p, s3d_mesh *m)
         int x, y, size;
         if (owned[e] || !oam_visible(s, e, &x, &y, &size))
             continue;
+        int cx = (s->camera_x + x + size / 2) >> 4, cy = (s->camera_y + y + size / 2) >> 4;
+        if (lying && cx >= 0 && cy >= 0 && cx < s->map_w && cy < s->map_h && ctx.bed[cy][cx]) {
+            emit_piece_flat(s, m, e);   /* over a sleeper: a blanket, say */
+            continue;
+        }
         emit_piece(s, m, e, (float)(s->camera_y + y + size), 0.0f, y + size, 0.0f, p->stretch);
     }
     return oom ? -1 : m->ni / 6;
