@@ -509,7 +509,7 @@ shared. A state is about 600 KB.
 When you quit (Ctrl+Q, View+Menu, closing the window, or Steam's Exit Game, which stops
 the program with SIGTERM), the engine saves a resume point. It also saves one when the
 system goes to sleep. The next start shows **Resume? [A] yes [B] no** (with your
-controller's buttons): **A** (or Enter)
+controller's buttons, or Z and X on a keyboard): **A** (or Enter)
 carries on from there, **B** (or Esc) starts the game from the beginning and keeps the
 old resume point as `auto-previous.state`, in case you pressed it by mistake.
 

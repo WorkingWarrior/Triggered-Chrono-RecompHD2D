@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "glyphs.h"
 #include "harness.h"
 #include "module.h"
 #include "qol.h"
@@ -177,6 +178,32 @@ int main(void)
     put("auto", good, len);
     qol_init(&h, "ct_test_states", 0, 0, 1, 0, 0);
     CHECK(qol_paused(), "doesn't ask to resume from a good point");
+
+    /* "Resume? [a] yes [b] no": the keys and buttons it shows do that. */
+    for (int no = 0; no < 2; no++)
+        for (int with_pad = 0; with_pad < 2; with_pad++) {
+            put("auto", good, len);
+            sched_run_frame();   /* past the state's frame */
+            f0 = sched_frame_count();
+            qol_init(&h, "ct_test_states", 0, 0, 1, 0, 0);
+            CHECK(qol_paused(), "asks");
+            SDL_Event ev = {0};
+            const char *label = "";
+            glyphs_lookup_in(GLYPHS_KEYBOARD, no ? "b" : "a", &label);
+            if (with_pad) {
+                ev.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+                ev.gbutton.button = no ? SDL_GAMEPAD_BUTTON_EAST : SDL_GAMEPAD_BUTTON_SOUTH;
+            } else {
+                ev.type = SDL_EVENT_KEY_DOWN;
+                ev.key.scancode = SDL_GetScancodeFromName(label);
+            }
+            qol_event(&ev, 0);
+            CHECK(!qol_paused(), "%s %d: not answered", label, with_pad);
+            qol_after_frame();
+            CHECK((sched_frame_count() == f0) == no, "%s %d: resumed %d", label, with_pad, !no);
+            snprintf(p, sizeof p, "%s/auto.state", dir);
+            CHECK(!access(p, F_OK) == !no, "%s %d: auto.state", label, with_pad);
+        }
 
     char cmd[4200];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
