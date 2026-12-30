@@ -419,12 +419,12 @@ switches to it with the original look while a pack is loaded.
 
 ### Audio packs
 
-A pack can also replace the game's songs with sound files of your own (Ogg Vorbis, FLAC
-or WAV): add a `[[music]]` entry per song to its `pack.toml`, with the game's song id
-and the file. Play once with `--music-log` to see the ids as the songs start. While a
+A pack can also replace the game's songs with sound files of your own (Ogg Vorbis, FLAC,
+WAV or MSU-1 `.pcm`): add a `[[music]]` entry per song to its `pack.toml`, with the
+game's song id and the file. Play once with `--music-log` to see the ids as the songs start. While a
 replaced song plays, the console's music is muted and the sound effects stay. Songs
-loop and fade as the game asks. How to make one, and the limits (no echo on the sound
-effects while a song is replaced), are in
+loop and fade as the game asks. How to make one, also from a folder of
+MSU-1 files, and the limits (no echo on the sound effects while a song is replaced), are in
 [ASSET-PACKS.md](ASSET-PACKS.md#music-audio-packs).
 
 **An audio pack made from the game's music (a recording or rip of the soundtrack, or an

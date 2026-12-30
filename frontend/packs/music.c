@@ -24,21 +24,74 @@
 
 /* ---- decoders: one stream of 16-bit stereo frames, whatever the file ---- */
 
-enum { DEC_NONE, DEC_VORBIS, DEC_FLAC, DEC_WAV };
+enum { DEC_NONE, DEC_VORBIS, DEC_FLAC, DEC_WAV, DEC_MSU1 };
 
 typedef struct {
     int kind;
     stb_vorbis *vorbis;
     drflac *flac;
     drwav wav;
+    FILE *msu1;
     int channels, rate;
     uint64_t frames;   /* 0: unknown */
+    uint64_t loop;     /* where the file itself says to loop from (MSU-1), else 0 */
 } decoder;
 
 static int has_ext(const char *path, const char *ext)
 {
     size_t n = strlen(path), e = strlen(ext);
     return n > e && !strcasecmp(path + n - e, ext);
+}
+
+/* MSU-1 audio: "MSU1", the loop point in frames (32 bits, little endian),
+   then 16-bit little endian stereo at 44.1 kHz to the end of the file. */
+#define MSU1_HEAD 8
+#define MSU1_FRAME 4
+
+static int msu1_open(decoder *d, const char *path, char *err, size_t errlen)
+{
+    uint8_t h[MSU1_HEAD];
+    d->msu1 = fopen(path, "rb");
+    if (!d->msu1) {
+        snprintf(err, errlen, "cannot be opened");
+        return -1;
+    }
+    d->kind = DEC_MSU1;   /* dec_close closes it from here on */
+    if (fread(h, 1, sizeof h, d->msu1) != sizeof h || memcmp(h, "MSU1", 4)) {
+        snprintf(err, errlen, "not an MSU-1 file (no MSU1 at its start)");
+        return -1;
+    }
+    long size = fseek(d->msu1, 0, SEEK_END) ? -1 : ftell(d->msu1);
+    if (size < MSU1_HEAD + MSU1_FRAME || fseek(d->msu1, MSU1_HEAD, SEEK_SET)) {
+        snprintf(err, errlen, "an MSU-1 file without sound");
+        return -1;
+    }
+    d->channels = 2;
+    d->rate = 44100;
+    d->frames = (uint64_t)(size - MSU1_HEAD) / MSU1_FRAME;   /* (a part of one is left out) */
+    d->loop = h[4] | h[5] << 8 | h[6] << 16 | (uint64_t)h[7] << 24;
+    if (d->loop >= d->frames) {
+        fprintf(stderr, "music: %s: its loop point is past its end: looping from the start\n",
+                path);
+        d->loop = 0;
+    }
+    return 0;
+}
+
+static int msu1_read(FILE *f, int16_t *out, int n)
+{
+    uint8_t b[256 * MSU1_FRAME];
+    int done = 0;
+    while (done < n) {
+        int want = n - done < 256 ? n - done : 256;
+        int got = (int)fread(b, MSU1_FRAME, (size_t)want, f);
+        for (int k = 0; k < 2 * got; k++)
+            out[2 * done + k] = (int16_t)(uint16_t)(b[2 * k] | b[2 * k + 1] << 8);
+        done += got;
+        if (got < want)
+            break;
+    }
+    return done;
 }
 
 static int dec_open(decoder *d, const char *path, char *err, size_t errlen)
@@ -75,8 +128,11 @@ static int dec_open(decoder *d, const char *path, char *err, size_t errlen)
         d->channels = d->wav.channels;
         d->rate = (int)d->wav.sampleRate;
         d->frames = d->wav.totalPCMFrameCount;
+    } else if (has_ext(path, ".pcm")) {
+        if (msu1_open(d, path, err, errlen))
+            return -1;
     } else {
-        snprintf(err, errlen, "not .ogg, .flac or .wav");
+        snprintf(err, errlen, "not .ogg, .flac, .wav or .pcm (MSU-1)");
         return -1;
     }
     if (d->channels < 1 || d->rate < 4000 || d->rate > 384000) {
@@ -94,6 +150,8 @@ static void dec_close(decoder *d)
         drflac_close(d->flac);
     else if (d->kind == DEC_WAV)
         drwav_uninit(&d->wav);
+    else if (d->kind == DEC_MSU1)
+        fclose(d->msu1);
     d->kind = DEC_NONE;
 }
 
@@ -117,6 +175,8 @@ static int dec_read(decoder *d, int16_t *out, int n)
         if (ch > 8)
             return 0;
         got = (int)drwav_read_pcm_frames_s16(&d->wav, (drwav_uint64)n, tmp);
+    } else if (d->kind == DEC_MSU1) {
+        got = msu1_read(d->msu1, tmp, n);
     }
     for (int k = 0; k < got; k++) {
         out[2 * k] = tmp[k * ch];
@@ -133,6 +193,8 @@ static int dec_seek(decoder *d, uint64_t frame)
         return drflac_seek_to_pcm_frame(d->flac, frame) ? 0 : -1;
     if (d->kind == DEC_WAV)
         return drwav_seek_to_pcm_frame(&d->wav, frame) ? 0 : -1;
+    if (d->kind == DEC_MSU1 && frame < d->frames)
+        return fseek(d->msu1, (long)(MSU1_HEAD + frame * MSU1_FRAME), SEEK_SET) ? -1 : 0;
     return -1;
 }
 
@@ -142,7 +204,7 @@ typedef struct {
     int song;
     char file[4096];
     int loop;
-    int64_t loop_start, loop_end;   /* loop_end -1: the end of the file */
+    int64_t loop_start, loop_end;   /* -1: the file's own loop point (or 0), its end */
     double volume;
     int follow_fades;
 } entry;
@@ -199,7 +261,7 @@ static void load_one(const char *dir)
             memset(&e, 0, sizeof e);
             e.song = -1;
             e.loop = 1;
-            e.loop_end = -1;
+            e.loop_start = e.loop_end = -1;
             e.volume = 1.0;
             e.follow_fades = 1;
         } else if (r == 2 && in_music) {
@@ -237,6 +299,7 @@ typedef struct {
     decoder d;
     resampler rs;
     uint64_t pos;        /* the file's next frame */
+    uint64_t loop;       /* the frame it goes on from at its end */
     int ended;           /* the file is over (no loop) */
     double ramp;         /* 0-1: the declick envelope */
     double ramp_step;    /* per output frame: + rising, - falling (and then closed) */
@@ -265,6 +328,7 @@ static int voice_open(voice *v, const entry *e)
         return -1;
     }
     v->e = e;
+    v->loop = e->loop_start >= 0 ? (uint64_t)e->loop_start : v->d.loop;
     rs_init(&v->rs, v->d.rate, out_rate);
     v->ramp = 0.0;
     v->ramp_step = 1.0 / (DECLICK_S * out_rate);
@@ -298,9 +362,8 @@ static int voice_render(voice *v, int16_t *out, int n)
             done += got > 0 ? got : 0;
         }
         if (m < want || (end && v->pos >= end) || m == 0) {   /* at the loop's end */
-            if (v->e->loop && v->pos > (uint64_t)v->e->loop_start &&
-                !dec_seek(&v->d, (uint64_t)v->e->loop_start))
-                v->pos = (uint64_t)v->e->loop_start;
+            if (v->e->loop && v->pos > v->loop && !dec_seek(&v->d, v->loop))
+                v->pos = v->loop;
             else
                 v->ended = 1;
         }
